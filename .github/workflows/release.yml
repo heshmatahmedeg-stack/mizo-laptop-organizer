@@ -1,0 +1,58 @@
+name: Publish update release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build update package and manifest
+        id: build
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '\357\273\277\r\n ' < app/version.txt)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          ZIP="mizo-organizer-${VERSION}.zip"
+          (cd app && zip -X "../${ZIP}" mizo-organizer.ps1 launcher.ps1 open-organizer.vbs version.txt config.json)
+          SHA="$(sha256sum "$ZIP" | cut -d' ' -f1)"
+          NOTES="$(cat release-notes.txt)"
+          python3 - "$VERSION" "$ZIP" "$SHA" "$NOTES" <<'PYEOF'
+          import json, sys, datetime
+          version, zip_name, sha, notes = sys.argv[1:5]
+          manifest = {
+              "version": version,
+              "zipUrl": f"https://github.com/heshmatahmedeg-stack/mizo-laptop-organizer/releases/download/v{version}/{zip_name}",
+              "sha256": sha,
+              "notes": notes.strip(),
+              "releasedAt": datetime.date.today().isoformat(),
+          }
+          with open("manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False))
+          PYEOF
+          unzip -l "$ZIP"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.build.outputs.version }}"
+          TAG="v${VERSION}"
+          ZIP="mizo-organizer-${VERSION}.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" manifest.json --clobber
+          else
+            gh release create "$TAG" "$ZIP" manifest.json \
+              --title "منظم اللاب ${VERSION}" \
+              --notes-file release-notes.txt
+          fi
+          gh release view "$TAG"
