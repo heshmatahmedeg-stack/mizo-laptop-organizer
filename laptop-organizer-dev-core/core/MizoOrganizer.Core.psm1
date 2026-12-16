@@ -2,14 +2,19 @@
 .SYNOPSIS
     MizoOrganizer.Core - headless core logic for Mizo Laptop Organizer.
 .DESCRIPTION
-    Extracted from mizo-organizer.ps1 v3.1.2 (1526 lines). This module contains
+    Extracted from mizo-organizer.ps1 v3.1.2 (1526 lines; that source is
+    NOT yet published to the user's device, which runs v3.1.1 - v3.1.2 is
+    not the stable/installed version). This module contains
     ONLY logic: no UI framework, no message boxes, no UI controls, no prompts.
     Every public function returns structured data (PSCustomObject / arrays) so
     any front end (the existing UI, or a future Windows Agent) can
     present it and collect the user's decision itself.
 
-    Behaviour and data formats are preserved from v3.1.2:
-      * Install root  : %LOCALAPPDATA%\MizoOrganizer with app\ data\ backup\
+    Behaviour and data formats are preserved from the v3.1.2 source
+    (see docs/BEHAVIOR-COMPARISON.md for every deliberate difference):
+      * Install root  : derived from the app folder like the old program
+                        (parent of app\), or %LOCALAPPDATA%\MizoOrganizer
+                        by default in Get-MizoPaths
       * Settings      : data\settings.json (same fields and defaults)
       * Operation log : data\mizo-organizer-log.txt (same line format/prefixes)
       * Last move     : data\last-move.json (array of {From, To})
@@ -34,17 +39,21 @@
         original stays exactly where it was.
       * Every executed action is written to the operation log.
 
-    Compatible with Windows PowerShell 5.1 (what v3.1.2 runs on) and
-    PowerShell 7. Windows-only facilities (Recycle Bin, registry, COM) are
-    guarded: on a non-Windows host they report failure instead of deleting.
+    Target: Windows 11, Windows PowerShell 5.1 (what the old program runs
+    on) and PowerShell 7 on Windows. It is NOT verified on Linux/macOS and
+    makes no claim to run there; Windows-only facilities (Recycle Bin,
+    registry, COM) are guarded so they report failure instead of deleting.
 .NOTES
-    Development branch only. This module is not wired into the stable
-    v3.1.2 program and does not change its behaviour.
+    Development branch only. This module is not wired into the program on
+    the user's device (v3.1.1) and does not change its behaviour.
 #>
 
 Set-StrictMode -Version Latest
 
-$script:MizoCoreVersion = '3.1.2-core-dev'
+$script:MizoCoreVersion = 'core-dev (extracted from unpublished 3.1.2 source)'
+# Approvals are single-use: Id|Fingerprint of every approval that has
+# started executing in this session. A second use is refused.
+$script:MizoConsumedApprovals = @{}
 
 # ---------------------------------------------------------------------------
 # Internal helpers (not exported)
@@ -69,6 +78,360 @@ function Get-MizoProp {
 function Get-MizoSha256 {
     param([Parameter(Mandatory = $true)][string]$Path)
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+}
+
+
+function Initialize-MizoNative {
+    if ('MizoNative.Paths' -as [type]) { return $true }
+    if (-not (Test-MizoWindows)) { return $false }
+    try {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace MizoNative {
+    public static class Paths {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint GetLongPathNameW(string lpszShortPath, StringBuilder lpszLongPath, uint cchBuffer);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetVolumePathNameW(string lpszFileName, StringBuilder lpszVolumePathName, uint cchBufferLength);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetVolumeNameForVolumeMountPointW(string lpszVolumeMountPoint, StringBuilder lpszVolumeName, uint cchBufferLength);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CloseHandle(IntPtr hObject);
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FileTime { public uint Low; public uint High; }
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ByHandleFileInformation {
+            public uint FileAttributes;
+            public FileTime CreationTime;
+            public FileTime LastAccessTime;
+            public FileTime LastWriteTime;
+            public uint VolumeSerialNumber;
+            public uint FileSizeHigh;
+            public uint FileSizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+    }
+}
+"@ -ErrorAction Stop
+        return $true
+    } catch { return $false }
+}
+
+function Get-MizoLongPath {
+    param([string]$Path)
+    if (-not (Initialize-MizoNative)) { return $Path }
+    try {
+        $sb = New-Object Text.StringBuilder 32768
+        $len = [MizoNative.Paths]::GetLongPathNameW($Path, $sb, [uint32]$sb.Capacity)
+        if ($len -gt 0 -and $len -lt $sb.Capacity) { return $sb.ToString() }
+    } catch { }
+    return $Path
+}
+
+function Resolve-MizoReparsePath {
+    # Resolves junction/symlink/mount-point ancestors to their real target.
+    # Returns $null when a reparse point cannot be resolved (unknown = unsafe).
+    param([Parameter(Mandatory = $true)][string]$FullPath)
+    $current = $FullPath
+    for ($hop = 0; $hop -lt 16; $hop++) {
+        $root = [IO.Path]::GetPathRoot($current)
+        if ([string]::IsNullOrEmpty($root)) { return $null }
+        $rest = $current.Substring($root.Length)
+        $parts = @($rest.Split('\') | Where-Object { $_ -ne '' })
+        $built = $root
+        $restarted = $false
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $built = Join-Path $built $parts[$i]
+            $item = Get-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
+            if ($null -eq $item) { break }
+            if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -eq 0) { continue }
+            $target = $null
+            try { $target = @($item.Target) | Select-Object -First 1 } catch { }
+            if ([string]::IsNullOrWhiteSpace([string]$target)) { return $null }
+            $target = ([string]$target).Replace('/', '\')
+            if ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
+            if ($target -match '^[A-Za-z]:[^\\]') { return $null }
+            if (-not [IO.Path]::IsPathRooted($target)) {
+                $target = Join-Path (Split-Path $built -Parent) $target
+            }
+            $remaining = @()
+            if ($i + 1 -lt $parts.Count) { $remaining = $parts[($i + 1)..($parts.Count - 1)] }
+            $current = $target
+            foreach ($r in $remaining) { $current = Join-Path $current $r }
+            try { $current = [IO.Path]::GetFullPath($current) } catch { return $null }
+            $restarted = $true
+            break
+        }
+        if (-not $restarted) { return $current }
+    }
+    return $null
+}
+
+function ConvertTo-MizoCanonicalPath {
+    # Absolute, normalised form of a path, or $null when the path is
+    # ambiguous/unsafe to interpret: drive-relative (C:Windows), rooted
+    # without a drive (\Windows), alternate data stream (file:stream),
+    # unresolved %ENV% variable, or an unresolvable reparse point.
+    # Relative paths resolve against the current location. Environment
+    # variables, ~, \\?\ prefixes, forward slashes, . and .. segments,
+    # trailing dots/spaces per component and 8.3 short names are all
+    # normalised, and junction/symlink ancestors resolve to their target
+    # (unless -NoReparseResolve, for lexical inside/outside checks).
+    param(
+        [AllowEmptyString()][string]$Path,
+        [switch]$NoReparseResolve
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $p = $Path.Trim().Trim('"')
+    if ($p -match '%[^%]+%') {
+        $p = [Environment]::ExpandEnvironmentVariables($p)
+        if ($p -match '%[^%]+%') { return $null }
+    }
+    if ($p -eq '~' -or $p.StartsWith('~\') -or $p.StartsWith('~/')) {
+        if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return $null }
+        $p = $env:USERPROFILE + $p.Substring(1)
+    }
+    $p = $p.Replace('/', '\')
+    if ($p.StartsWith('\\?\UNC\')) { $p = '\\' + $p.Substring(8) }
+    elseif ($p.StartsWith('\\?\')) { $p = $p.Substring(4) }
+    elseif ($p.StartsWith('\\.\')) { $p = $p.Substring(4) }
+    if ($p -match '^[A-Za-z]:[^\\]') { return $null }
+    if ($p -match '^\\[^\\]') { return $null }
+    $afterDrive = $p
+    if ($p -match '^[A-Za-z]:\\') { $afterDrive = $p.Substring(2) }
+    if ($afterDrive.Contains(':')) { return $null }
+    if (-not [IO.Path]::IsPathRooted($p)) {
+        $p = Join-Path (Get-Location).Path $p
+    }
+    try { $full = [IO.Path]::GetFullPath($p) } catch { return $null }
+    $root = [IO.Path]::GetPathRoot($full)
+    if ([string]::IsNullOrEmpty($root)) { return $null }
+    $parts = @($full.Substring($root.Length).Split('\') | Where-Object { $_ -ne '' })
+    $clean = @()
+    foreach ($part in $parts) {
+        $c = $part.TrimEnd('.', ' ')
+        if ($c -eq '') { return $null }
+        $clean += $c
+    }
+    $full = $root
+    foreach ($c in $clean) { $full = Join-Path $full $c }
+    # Expand 8.3 short names on the longest existing ancestor, then map
+    # well-known short aliases for any remaining (non-existing) tail.
+    $ancestor = $full
+    $tail = @()
+    while ($ancestor -and -not (Test-Path -LiteralPath $ancestor)) {
+        $tail = @((Split-Path $ancestor -Leaf)) + $tail
+        $parent = Split-Path $ancestor -Parent
+        if (-not $parent -or $parent -eq $ancestor) { break }
+        $ancestor = $parent
+    }
+    if ($ancestor -and (Test-Path -LiteralPath $ancestor)) {
+        $full = Get-MizoLongPath -Path $ancestor
+        foreach ($t in $tail) { $full = Join-Path $full $t }
+    }
+    $alias = @{
+        'progra~1' = 'Program Files'; 'progra~2' = 'Program Files (x86)'
+        'docume~1' = 'Documents and Settings'; 'system~1' = 'System Volume Information'
+    }
+    $root = [IO.Path]::GetPathRoot($full)
+    $parts = @($full.Substring($root.Length).Split('\') | Where-Object { $_ -ne '' })
+    $mapped = $root
+    foreach ($part in $parts) {
+        $key = $part.ToLowerInvariant()
+        if ($alias.ContainsKey($key)) { $part = $alias[$key] }
+        elseif ($key -match '^progra~\d$') { $part = 'Program Files' }
+        $mapped = Join-Path $mapped $part
+    }
+    $full = $mapped
+    if (-not $NoReparseResolve) {
+        $full = Resolve-MizoReparsePath -FullPath $full
+        if ($null -eq $full) { return $null }
+    }
+    while ($full.Length -gt 3 -and $full.EndsWith('\')) { $full = $full.Substring(0, $full.Length - 1) }
+    return $full
+}
+
+function Test-MizoPathInside {
+    # True when Path equals Parent or sits under it (canonical, both forms:
+    # reparse-resolved and lexical, so a junction cannot hide nesting).
+    param([string]$Path, [string]$Parent)
+    foreach ($noResolve in @($false, $true)) {
+        $child = ConvertTo-MizoCanonicalPath -Path $Path -NoReparseResolve:$noResolve
+        $par = ConvertTo-MizoCanonicalPath -Path $Parent -NoReparseResolve:$noResolve
+        if ($null -eq $child -or $null -eq $par) { return $true }
+        $c = $child.ToLowerInvariant(); $q = $par.ToLowerInvariant()
+        if ($c -eq $q) { return $true }
+        if (-not $q.EndsWith('\')) { $q += '\' }
+        if ($c.StartsWith($q)) { return $true }
+    }
+    return $false
+}
+
+function Test-MizoPathHasReparse {
+    param([string]$Path)
+    $full = ConvertTo-MizoCanonicalPath -Path $Path -NoReparseResolve
+    if ($null -eq $full) { return $true }
+    $root = [IO.Path]::GetPathRoot($full)
+    $built = $root
+    foreach ($part in @($full.Substring($root.Length).Split('\') | Where-Object { $_ -ne '' })) {
+        $built = Join-Path $built $part
+        $item = Get-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item) { return $false }
+        if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+    }
+    return $false
+}
+
+function Get-MizoSubstDrives {
+    $map = @{}
+    if (-not (Test-MizoWindows)) { return $map }
+    try {
+        foreach ($line in @(& subst.exe 2>$null)) {
+            if ($line -match '^([A-Za-z]):\\:\s*=>\s*(.+)$') {
+                $map[$Matches[1].ToUpperInvariant()] = $Matches[2].Trim()
+            }
+        }
+    } catch { }
+    return $map
+}
+
+function Get-MizoVolumeKey {
+    # Real volume identity (GUID) of the volume holding a path, honouring
+    # mount points; $null when it cannot be determined (treat as crossing).
+    param([string]$Path)
+    $canonical = ConvertTo-MizoCanonicalPath -Path $Path
+    if ($null -eq $canonical) { return $null }
+    if (-not (Test-MizoWindows)) {
+        return ('root:' + [IO.Path]::GetPathRoot($canonical).ToLowerInvariant())
+    }
+    if (-not (Initialize-MizoNative)) { return $null }
+    $probe = $canonical
+    while ($probe -and -not (Test-Path -LiteralPath $probe)) {
+        $parent = Split-Path $probe -Parent
+        if (-not $parent -or $parent -eq $probe) { break }
+        $probe = $parent
+    }
+    if (-not $probe) { return $null }
+    try {
+        $mount = New-Object Text.StringBuilder 32768
+        if (-not [MizoNative.Paths]::GetVolumePathNameW($probe, $mount, [uint32]$mount.Capacity)) { return $null }
+        $guid = New-Object Text.StringBuilder 32768
+        if (-not [MizoNative.Paths]::GetVolumeNameForVolumeMountPointW($mount.ToString(), $guid, [uint32]$guid.Capacity)) { return $null }
+        return ('volume:' + $guid.ToString().ToLowerInvariant())
+    } catch { return $null }
+}
+
+function Test-MizoCrossVolume {
+    <#
+    .SYNOPSIS
+        True when moving Source to DestinationDir crosses a volume boundary
+        (or might): different volume GUIDs, a mount point, junction/symlink
+        in either path, a SUBST drive, or a UNC path. Crossing moves must
+        use the copy + SHA256-verify path, never a bare rename.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$DestinationDir
+    )
+    foreach ($p in @($Source, $DestinationDir)) {
+        $t = $p.Trim().Replace('/', '\')
+        if ($t.StartsWith('\\')) { return $true }
+        if (Test-MizoPathHasReparse -Path $p) { return $true }
+    }
+    $subst = Get-MizoSubstDrives
+    foreach ($p in @($Source, $DestinationDir)) {
+        $canonical = ConvertTo-MizoCanonicalPath -Path $p -NoReparseResolve
+        if ($null -eq $canonical) { return $true }
+        if ($canonical -match '^([A-Za-z]):' -and $subst.ContainsKey($Matches[1].ToUpperInvariant())) {
+            return $true
+        }
+    }
+    $srcKey = Get-MizoVolumeKey -Path $Source
+    $dstKey = Get-MizoVolumeKey -Path $DestinationDir
+    if ($null -eq $srcKey -or $null -eq $dstKey) { return $true }
+    return ($srcKey -ine $dstKey)
+}
+
+function Get-MizoFileIdentity {
+    # Physical identity (volume serial + file index) so hardlinks and the
+    # same file reached through overlapping folders count once. Falls back
+    # to the canonical path when the native identity is unavailable.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $canonical = ConvertTo-MizoCanonicalPath -Path $Path
+    if ($null -eq $canonical) { return ('path:' + $Path.ToLowerInvariant()) }
+    if ((Test-MizoWindows) -and (Initialize-MizoNative) -and (Test-Path -LiteralPath $canonical)) {
+        $handle = [IntPtr]::Zero
+        try {
+            # 0 access, share read/write/delete, OPEN_EXISTING, backup semantics
+            $handle = [MizoNative.Paths]::CreateFileW($canonical, 0, 7, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+            if ($handle -ne [IntPtr]::Zero -and $handle -ne [IntPtr](-1)) {
+                $info = New-Object 'MizoNative.Paths+ByHandleFileInformation'
+                if ([MizoNative.Paths]::GetFileInformationByHandle($handle, [ref]$info)) {
+                    return ('file:' + $info.VolumeSerialNumber + ':' + $info.FileIndexHigh + ':' + $info.FileIndexLow)
+                }
+            }
+        } catch { }
+        finally {
+            if ($handle -ne [IntPtr]::Zero -and $handle -ne [IntPtr](-1)) {
+                [void][MizoNative.Paths]::CloseHandle($handle)
+            }
+        }
+    }
+    return ('path:' + $canonical.ToLowerInvariant())
+}
+
+function Get-MizoRecycleBinState {
+    # Fingerprint of the Recycle Bin contents right now (name|path|size per
+    # item, hashed). Emptying is approved against this exact content; any
+    # change before execution refuses. Available=$false when the bin cannot
+    # be read (non-Windows / COM failure) - then emptying is refused.
+    $state = [PSCustomObject]@{ Available = $false; Fingerprint = ''; Size = [long]0; Count = 0 }
+    if (-not (Test-MizoWindows)) { return $state }
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        $bin = $shell.Namespace(10)
+        if ($null -eq $bin) { return $state }
+        $lines = @()
+        $total = [long]0
+        foreach ($it in $bin.Items()) {
+            $size = [long]0
+            try { $size = [long]$it.Size } catch { }
+            $itemPath = ''
+            try { $itemPath = [string]$it.Path } catch { }
+            $lines += (([string]$it.Name).ToLowerInvariant() + '|' + $itemPath.ToLowerInvariant() + '|' + $size)
+            $total += $size
+        }
+        $canonical = 'mizo-recycle-bin-v1' + "`n" + 'count=' + $lines.Count + "`n" +
+            (@($lines | Sort-Object) -join "`n")
+        $bytes = [Text.Encoding]::UTF8.GetBytes($canonical)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+        $state.Available = $true
+        $state.Fingerprint = ([BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+        $state.Size = $total
+        $state.Count = $lines.Count
+        return $state
+    } catch { return $state }
+}
+
+function Get-MizoMeasuredSize {
+    # Actual current size: file length, or recursive folder total.
+    # $null when the path does not exist.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $null }
+    if (-not $item.PSIsContainer) { return [long]$item.Length }
+    return [long](Get-MizoFolderSize -Path $Path)
 }
 
 function Get-MizoUniqueDest {
@@ -116,7 +479,8 @@ function Clear-MizoRecycleBinInternal {
 }
 
 function ConvertTo-MizoCanonicalAction {
-    # One canonical line per action: type|source|destination|size
+    # One canonical block per action: type|source|destination|size|snapshot
+    # plus one sorted line per explicit file (temp/cache lists).
     # Paths are normalised the Windows way (backslashes, case-insensitive,
     # no trailing separator except a drive root) so the same plan always
     # produces the same fingerprint regardless of how the caller typed it.
@@ -125,24 +489,98 @@ function ConvertTo-MizoCanonicalAction {
     $source = ([string](Get-MizoProp $Action 'Source' '')).Trim()
     $dest = ([string](Get-MizoProp $Action 'Destination' '')).Trim()
     $size = [long](Get-MizoProp $Action 'Size' 0)
+    $snapshot = ([string](Get-MizoProp $Action 'Snapshot' '')).Trim()
     foreach ($pair in @(@('s', $source), @('d', $dest))) {
-        $p = $pair[1].Replace('/', '\')
-        while ($p.Length -gt 3 -and $p.EndsWith('\')) { $p = $p.Substring(0, $p.Length - 1) }
-        if ($pair[0] -eq 's') { $source = $p.ToLowerInvariant() } else { $dest = $p.ToLowerInvariant() }
+        $pp = $pair[1].Replace('/', '\')
+        while ($pp.Length -gt 3 -and $pp.EndsWith('\')) { $pp = $pp.Substring(0, $pp.Length - 1) }
+        if ($pair[0] -eq 's') { $source = $pp.ToLowerInvariant() } else { $dest = $pp.ToLowerInvariant() }
     }
-    return ($type + '|' + $source + '|' + $dest + '|' + $size.ToString())
+    $lines = @(($type + '|' + $source + '|' + $dest + '|' + $size.ToString() + '|' + $snapshot))
+    $files = Get-MizoProp $Action 'Files' $null
+    if ($null -ne $files) {
+        $fileLines = @()
+        foreach ($f in @($files)) {
+            $fp = ([string](Get-MizoProp $f 'Path' (Get-MizoProp $f 'FullName' ''))).Trim().Replace('/', '\').ToLowerInvariant()
+            $fs = [long](Get-MizoProp $f 'Size' (Get-MizoProp $f 'Length' 0))
+            $fm = ([string](Get-MizoProp $f 'LastWriteTimeUtc' '')).Trim()
+            $fileLines += ('file|' + $fp + '|' + $fs.ToString() + '|' + $fm)
+        }
+        $lines += @($fileLines | Sort-Object)
+    }
+    return ($lines -join "`n")
 }
 
-function Get-MizoActionFingerprint {
+function Get-MizoSha256OfText {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash($bytes) } finally { $sha.Dispose() }
+    return ([BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+}
+
+function Get-MizoActionListHash {
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions)
     $lines = @($Actions | ForEach-Object { ConvertTo-MizoCanonicalAction -Action $_ } | Sort-Object)
-    $canonical = 'mizo-approval-v1' + "`n" + 'count=' + $lines.Count + "`n" + ($lines -join "`n")
-    $bytes = [Text.Encoding]::UTF8.GetBytes($canonical)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $hash = $sha.ComputeHash($bytes)
-    } finally { $sha.Dispose() }
-    return ([BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
+    $canonical = 'mizo-action-list-v2' + "`n" + 'count=' + $lines.Count + "`n" + ($lines -join "`n")
+    return (Get-MizoSha256OfText -Text $canonical)
+}
+
+function Get-MizoApprovalFingerprint {
+    # Covers EVERY approval field: id, purpose, issued/expiry and the exact
+    # action list. Tampering with any field (Actions, ExpiresAt, Purpose...)
+    # changes the recomputed fingerprint and is detected.
+    param(
+        [string]$Id, [string]$Purpose, [string]$IssuedAt, [string]$ExpiresAt,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions
+    )
+    $canonical = 'mizo-approval-v2' + "`n" +
+        'id=' + $Id + "`n" + 'purpose=' + $Purpose + "`n" +
+        'issued=' + $IssuedAt + "`n" + 'expires=' + $ExpiresAt + "`n" +
+        'actions=' + (Get-MizoActionListHash -Actions $Actions)
+    return (Get-MizoSha256OfText -Text $canonical)
+}
+
+function Test-MizoApprovalConsumed {
+    param([Parameter(Mandatory = $true)]$Approval)
+    $key = ([string](Get-MizoProp $Approval 'Id' '')) + '|' + ([string](Get-MizoProp $Approval 'Fingerprint' ''))
+    return $script:MizoConsumedApprovals.ContainsKey($key)
+}
+
+function Register-MizoApprovalConsumed {
+    param([Parameter(Mandatory = $true)]$Approval)
+    $key = ([string](Get-MizoProp $Approval 'Id' '')) + '|' + ([string](Get-MizoProp $Approval 'Fingerprint' ''))
+    $script:MizoConsumedApprovals[$key] = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+}
+
+function ConvertTo-MizoAction {
+    <#
+    .SYNOPSIS
+        Normalises a scan proposal / action object / hashtable into the
+        exact action shape approvals bind to (Type, Source, Destination,
+        Size, Files, Snapshot). Use this to convert proposals so the
+        explicit temp/cache file lists and the recycle-bin snapshot are
+        carried into the approval instead of being dropped.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$InputObject)
+    $files = Get-MizoProp $InputObject 'Files' $null
+    $normalisedFiles = @()
+    if ($null -ne $files) {
+        foreach ($f in @($files)) {
+            $normalisedFiles += [PSCustomObject]@{
+                Path             = [string](Get-MizoProp $f 'Path' (Get-MizoProp $f 'FullName' ''))
+                Size             = [long](Get-MizoProp $f 'Size' (Get-MizoProp $f 'Length' 0))
+                LastWriteTimeUtc = [string](Get-MizoProp $f 'LastWriteTimeUtc' '')
+            }
+        }
+    }
+    return (New-MizoAction `
+        -Type ([string](Get-MizoProp $InputObject 'Type' (Get-MizoProp $InputObject 'Action' ''))) `
+        -Source ([string](Get-MizoProp $InputObject 'Source' (Get-MizoProp $InputObject 'Path' ''))) `
+        -Destination ([string](Get-MizoProp $InputObject 'Destination' '')) `
+        -Size ([long](Get-MizoProp $InputObject 'Size' 0)) `
+        -Files $normalisedFiles `
+        -Snapshot ([string](Get-MizoProp $InputObject 'Snapshot' '')))
 }
 
 function Get-MizoRealFileSize {
@@ -181,8 +619,12 @@ function Get-MizoPaths {
     .SYNOPSIS
         Resolves the standard install/data/backup paths (v3.1.2 layout).
     .PARAMETER InstallRoot
-        Defaults to %LOCALAPPDATA%\MizoOrganizer. Override only for tests or
-        a portable install; app\, data\ and backup\ stay separated under it.
+        Explicit install root. When omitted and -AppDir is given, derived
+        exactly like the old program: parent of AppDir when its leaf is
+        'app', otherwise AppDir itself. When neither is given, defaults to
+        %LOCALAPPDATA%\MizoOrganizer (the installer's location).
+    .PARAMETER AppDir
+        The running program folder ($PSScriptRoot in the old program).
     .OUTPUTS
         PSCustomObject: InstallRoot, AppDir, DataDir, AppBackupDir, UpdatesDir,
         LogFile, SettingsFile, LastMoveFile, BackupRoot.
@@ -191,7 +633,16 @@ function Get-MizoPaths {
         AppDir only; DataDir (settings, log, last-move) is never touched.
     #>
     [CmdletBinding()]
-    param([string]$InstallRoot)
+    param([string]$InstallRoot, [string]$AppDir)
+    if ([string]::IsNullOrWhiteSpace($InstallRoot) -and -not [string]::IsNullOrWhiteSpace($AppDir)) {
+        # Same derivation as mizo-organizer.ps1: AppDir=$PSScriptRoot;
+        # InstallRoot = parent when the leaf is 'app', else AppDir itself.
+        if ((Split-Path $AppDir -Leaf) -eq 'app') {
+            $InstallRoot = Split-Path $AppDir -Parent
+        } else {
+            $InstallRoot = $AppDir
+        }
+    }
     if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
         if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
             $InstallRoot = Join-Path $env:LOCALAPPDATA 'MizoOrganizer'
@@ -199,6 +650,7 @@ function Get-MizoPaths {
             $InstallRoot = Join-Path ([IO.Path]::GetTempPath()) 'MizoOrganizer'
         }
     }
+    if ([string]::IsNullOrWhiteSpace($AppDir)) { $AppDir = Join-Path $InstallRoot 'app' }
     $dataDir = Join-Path $InstallRoot 'data'
     $backupRoot = $null
     if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
@@ -208,7 +660,7 @@ function Get-MizoPaths {
     }
     return [PSCustomObject]@{
         InstallRoot  = $InstallRoot
-        AppDir       = Join-Path $InstallRoot 'app'
+        AppDir       = $AppDir
         DataDir      = $dataDir
         AppBackupDir = Join-Path $InstallRoot 'backup'
         UpdatesDir   = Join-Path $dataDir 'updates'
@@ -296,24 +748,38 @@ function Test-MizoProtectedPath {
     .OUTPUTS
         [bool]
     .NOTES
-        Safety: v3.1.2 guard (Windows, Program Files, Program Files (x86),
-        ProgramData, System Volume Information, $Recycle.Bin, drive roots),
-        plus the same names at the END of a path (e.g. "C:\Windows" itself,
-        which the v3.1.2 substring check missed). User folders, AppData
-        caches and TEMP are not protected, exactly as before.
+        Safety: the path is canonicalised first (relative and drive-relative
+        forms, C:Windows, %SystemRoot%, 8.3 short names like PROGRA~1,
+        trailing dots/spaces, \\?\ prefixes, .. segments, and
+        junction/symlink ancestors resolved to their real target), then
+        refused when it is a drive/share root, sits under the real
+        SystemRoot/ProgramFiles/ProgramData, or contains a protected
+        component (Windows, Program Files, Program Files (x86),
+        ProgramData, System Volume Information, $Recycle.Bin) anywhere.
+        Ambiguous paths (drive-relative, rooted without a drive, alternate
+        data streams, unresolved variables/reparse points) are protected.
+        User folders, AppData caches and TEMP are not protected.
     #>
     [CmdletBinding()]
     param([AllowEmptyString()][string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
-    $p = $Path.Trim().Replace('/', '\').ToLowerInvariant()
-    while ($p.Length -gt 3 -and $p.EndsWith('\')) { $p = $p.Substring(0, $p.Length - 1) }
-    if ($p -match '^[a-z]:\\?$') { return $true }
-    $bad = @('\windows\', '\program files\', '\program files (x86)\', '\programdata\',
-             '\system volume information\', '\$recycle.bin\')
-    foreach ($b in $bad) { if ($p.Contains($b)) { return $true } }
-    $badEnds = @('\windows', '\program files', '\program files (x86)', '\programdata',
-                 '\system volume information', '\$recycle.bin')
-    foreach ($b in $badEnds) { if ($p.EndsWith($b)) { return $true } }
+    $canonical = ConvertTo-MizoCanonicalPath -Path $Path
+    if ($null -eq $canonical) { return $true }
+    $root = [IO.Path]::GetPathRoot($canonical)
+    if ($canonical.TrimEnd('\') -eq $root.TrimEnd('\')) { return $true }
+    $badComponents = @('windows', 'program files', 'program files (x86)',
+                       'programdata', 'system volume information', '$recycle.bin')
+    $parts = @($canonical.Substring($root.Length).Split('\') |
+        Where-Object { $_ -ne '' } | ForEach-Object { $_.ToLowerInvariant() })
+    foreach ($part in $parts) {
+        if ($badComponents -contains $part) { return $true }
+    }
+    foreach ($envRoot in @($env:SystemRoot, $env:windir, $env:ProgramFiles,
+                           ${env:ProgramFiles(x86)}, $env:ProgramData)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$envRoot)) {
+            if (Test-MizoPathInside -Path $canonical -Parent ([string]$envRoot)) { return $true }
+        }
+    }
     return $false
 }
 
@@ -465,17 +931,26 @@ function New-MizoAction {
         Builds one normalised action for a plan (the unit approvals bind to).
     .PARAMETER Type
         temp | cache | recycle | backup | moveD | move | undo | update
-        (the first five are the v3.1.2 proposal actions).
+        (the first five are the old program's proposal actions).
     .PARAMETER Source
         Source path ('' for recycle).
     .PARAMETER Destination
-        Destination DIRECTORY for backup/moveD/move/undo; '' for temp/cache/
-        recycle. It is part of the approval fingerprint, so it must be fixed
-        before approval - Invoke-MizoScan already fills it in.
+        Destination DIRECTORY for backup/moveD/move/undo/update; '' for
+        temp/cache/recycle. Part of the approval fingerprint, so it must
+        be fixed before approval - Invoke-MizoScan already fills it in.
     .PARAMETER Size
-        Size in bytes as shown to the user when they approved.
+        Size in bytes as shown to the user when they approved. Execution
+        re-measures the real size and refuses any difference.
+    .PARAMETER Files
+        Explicit file list for temp/cache: [{Path, Size, LastWriteTimeUtc}]
+        captured at scan time. Execution sends exactly these files (never
+        re-enumerates the folder) and refuses if any changed or vanished.
+    .PARAMETER Snapshot
+        Content binding: for recycle, 'v1:<bin-fingerprint>:<size>:<count>'
+        from scan time; for update, version/package-hash/notes-hash.
+        Part of the fingerprint; execution refuses if reality differs.
     .OUTPUTS
-        PSCustomObject: Type, Source, Destination, Size.
+        PSCustomObject: Type, Source, Destination, Size, Files, Snapshot.
     .NOTES
         Safety: pure data. Changing any field after approval invalidates it.
     #>
@@ -484,61 +959,75 @@ function New-MizoAction {
         [Parameter(Mandatory = $true)][string]$Type,
         [string]$Source = '',
         [string]$Destination = '',
-        [long]$Size = 0
+        [long]$Size = 0,
+        [array]$Files = @(),
+        [string]$Snapshot = ''
     )
+    $normalisedFiles = @()
+    foreach ($f in @($Files)) {
+        if ($null -eq $f) { continue }
+        $normalisedFiles += [PSCustomObject]@{
+            Path             = [string](Get-MizoProp $f 'Path' (Get-MizoProp $f 'FullName' ''))
+            Size             = [long](Get-MizoProp $f 'Size' (Get-MizoProp $f 'Length' 0))
+            LastWriteTimeUtc = [string](Get-MizoProp $f 'LastWriteTimeUtc' '')
+        }
+    }
     return [PSCustomObject]@{
         Type        = $Type.Trim().ToLowerInvariant()
         Source      = $Source
         Destination = $Destination
         Size        = [long]$Size
+        Files       = $normalisedFiles
+        Snapshot    = $Snapshot
     }
 }
 
 function New-MizoApproval {
     <#
     .SYNOPSIS
-        Creates an approval bound to one exact list of actions.
+        Creates a single-use approval bound to one exact list of actions.
     .PARAMETER Actions
-        The exact actions the user was shown and approved (New-MizoAction
-        objects, or proposals converted with the same fields).
+        The exact actions the user was shown and approved.
     .PARAMETER Purpose
-        Free-text label for the log/UI, e.g. 'execute' or 'recycle-bin'.
+        What this approval is for: 'execute' | 'recycle-bin' | 'undo' |
+        'update'. Execution functions check it; an approval issued for one
+        purpose cannot be spent on another.
     .PARAMETER ExpiresInMinutes
-        Optional lifetime. 0 (default) = no expiry, matching a user sitting
-        in front of the program; an Agent should pass a short lifetime.
+        Lifetime. Default 15 minutes (short on purpose); values <= 0 mean
+        the default, values over 60 are clamped to 60. There is no
+        never-expiring approval.
     .OUTPUTS
-        PSCustomObject: Id (GUID), Purpose, Fingerprint (SHA256 of the sorted
-        canonical action list), ActionCount, Actions (copy), IssuedAt,
-        ExpiresAt ($null when no expiry).
+        PSCustomObject: Id (GUID), Purpose, Fingerprint (SHA256 covering id,
+        purpose, issued/expiry times and the exact action list),
+        ActionCount, Actions (copy), IssuedAt, ExpiresAt.
     .NOTES
-        Safety: this replaces any generic "user confirmed" flag. The
-        fingerprint covers type, source, destination and size of EVERY
-        action; adding, removing or editing one action invalidates it.
-        The caller must show the user this exact list before creating it.
+        Safety: replaces any generic "user confirmed" flag. The fingerprint
+        covers every field, so tampering with Actions, Purpose, ExpiresAt
+        or any other field is detected. An approval is consumed by its
+        first execution attempt and can never be reused.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions,
         [string]$Purpose = 'execute',
-        [int]$ExpiresInMinutes = 0
+        [int]$ExpiresInMinutes = 15
     )
-    $normalised = @($Actions | ForEach-Object {
-        New-MizoAction -Type ([string](Get-MizoProp $_ 'Type' (Get-MizoProp $_ 'Action' ''))) `
-            -Source ([string](Get-MizoProp $_ 'Source' (Get-MizoProp $_ 'Path' ''))) `
-            -Destination ([string](Get-MizoProp $_ 'Destination' '')) `
-            -Size ([long](Get-MizoProp $_ 'Size' 0))
-    })
+    if ($ExpiresInMinutes -le 0) { $ExpiresInMinutes = 15 }
+    if ($ExpiresInMinutes -gt 60) { $ExpiresInMinutes = 60 }
+    $normalised = @($Actions | ForEach-Object { ConvertTo-MizoAction -InputObject $_ })
     $now = Get-Date
-    $expires = $null
-    if ($ExpiresInMinutes -gt 0) { $expires = $now.AddMinutes($ExpiresInMinutes).ToString('yyyy-MM-ddTHH:mm:ss') }
+    $id = [Guid]::NewGuid().ToString()
+    $issuedAt = $now.ToString('yyyy-MM-ddTHH:mm:ss')
+    $expiresAt = $now.AddMinutes($ExpiresInMinutes).ToString('yyyy-MM-ddTHH:mm:ss')
     return [PSCustomObject]@{
-        Id           = [Guid]::NewGuid().ToString()
+        Id           = $id
         Purpose      = $Purpose
-        Fingerprint  = (Get-MizoActionFingerprint -Actions $normalised)
+        Fingerprint  = (Get-MizoApprovalFingerprint -Id $id -Purpose $Purpose `
+                            -IssuedAt $issuedAt -ExpiresAt $expiresAt -Actions $normalised)
         ActionCount  = $normalised.Count
         Actions      = $normalised
-        IssuedAt     = $now.ToString('yyyy-MM-ddTHH:mm:ss')
-        ExpiresAt    = $expires
+        IssuedAt     = $issuedAt
+        ExpiresAt    = $expiresAt
     }
 }
 
@@ -550,56 +1039,86 @@ function Test-MizoApproval {
         Object from New-MizoApproval.
     .PARAMETER Actions
         The list that would actually run now.
+    .PARAMETER ExpectedPurpose
+        When given, the approval's Purpose must match exactly.
     .OUTPUTS
         PSCustomObject: Valid [bool], Reason (Arabic, user-facing),
         ApprovalId, ExpectedFingerprint, ActualFingerprint.
     .NOTES
-        Safety: also re-checks the approval's own stored actions against its
-        fingerprint (tamper check) and its expiry when set. Any mismatch
-        means DO NOT EXECUTE; ask the user to approve the new list.
+        Safety: detects tampering with ANY approval field (the fingerprint
+        covers id, purpose, issued/expiry and the stored actions), expiry,
+        purpose mismatch, prior consumption (single-use), and any
+        difference between the approved list and the list about to run.
+        This check itself does not consume the approval; the execution
+        functions consume it when execution actually starts.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]$Approval,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions,
+        [string]$ExpectedPurpose
     )
-    $normalised = @($Actions | ForEach-Object {
-        New-MizoAction -Type ([string](Get-MizoProp $_ 'Type' (Get-MizoProp $_ 'Action' ''))) `
-            -Source ([string](Get-MizoProp $_ 'Source' (Get-MizoProp $_ 'Path' ''))) `
-            -Destination ([string](Get-MizoProp $_ 'Destination' '')) `
-            -Size ([long](Get-MizoProp $_ 'Size' 0))
-    })
-    $actual = Get-MizoActionFingerprint -Actions $normalised
+    $normalised = @($Actions | ForEach-Object { ConvertTo-MizoAction -InputObject $_ })
     $expected = [string](Get-MizoProp $Approval 'Fingerprint' '')
+    $id = [string](Get-MizoProp $Approval 'Id' '')
+    $purpose = [string](Get-MizoProp $Approval 'Purpose' '')
+    $issuedAt = [string](Get-MizoProp $Approval 'IssuedAt' '')
+    $expiresAt = [string](Get-MizoProp $Approval 'ExpiresAt' '')
+    $actual = Get-MizoApprovalFingerprint -Id $id -Purpose $purpose `
+        -IssuedAt $issuedAt -ExpiresAt $expiresAt -Actions $normalised
     $result = [PSCustomObject]@{
         Valid               = $false
         Reason              = ''
-        ApprovalId          = [string](Get-MizoProp $Approval 'Id' '')
+        ApprovalId          = $id
         ExpectedFingerprint = $expected
         ActualFingerprint   = $actual
     }
-    if ([string]::IsNullOrWhiteSpace($expected)) {
+    if ([string]::IsNullOrWhiteSpace($expected) -or [string]::IsNullOrWhiteSpace($id)) {
         $result.Reason = 'مفيش موافقة صالحة، التنفيذ وقف. لازم موافقة على القائمة دي بالذات.'
         return $result
     }
     $stored = Get-MizoProp $Approval 'Actions' $null
-    if ($null -ne $stored) {
-        $storedPrint = Get-MizoActionFingerprint -Actions @($stored)
-        if ($storedPrint -ne $expected) {
-            $result.Reason = 'الموافقة نفسها اتعدلت بعد إصدارها، التنفيذ وقف. اطلب موافقة جديدة.'
-            return $result
-        }
+    if ($null -eq $stored) {
+        $result.Reason = 'الموافقة ناقصة (مفيهاش قائمة إجراءات)، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
     }
-    $expiresAt = Get-MizoProp $Approval 'ExpiresAt' $null
-    if (-not [string]::IsNullOrWhiteSpace([string]$expiresAt)) {
-        $exp = [DateTime]::MinValue
-        if ([DateTime]::TryParse([string]$expiresAt, [ref]$exp) -and (Get-Date) -gt $exp) {
-            $result.Reason = 'الموافقة انتهت صلاحيتها، التنفيذ وقف. اطلب موافقة جديدة.'
-            return $result
-        }
+    $storedNormalised = @(@($stored) | ForEach-Object { ConvertTo-MizoAction -InputObject $_ })
+    $storedPrint = Get-MizoApprovalFingerprint -Id $id -Purpose $purpose `
+        -IssuedAt $issuedAt -ExpiresAt $expiresAt -Actions $storedNormalised
+    if ($storedPrint -ne $expected) {
+        $result.Reason = 'الموافقة نفسها اتعدلت بعد إصدارها، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
+    }
+    if ([int](Get-MizoProp $Approval 'ActionCount' -1) -ne $storedNormalised.Count) {
+        $result.Reason = 'الموافقة نفسها اتعدلت بعد إصدارها (عدد الإجراءات)، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedPurpose) -and $purpose -ne $ExpectedPurpose) {
+        $result.Reason = 'الموافقة دي صادرة لغرض تاني (' + $purpose + ') ومتنفعش هنا. التنفيذ وقف.'
+        return $result
+    }
+    $issued = [DateTime]::MinValue
+    $expires = [DateTime]::MinValue
+    if (-not [DateTime]::TryParse($issuedAt, [ref]$issued) -or
+        -not [DateTime]::TryParse($expiresAt, [ref]$expires)) {
+        $result.Reason = 'مواعيد الموافقة مش سليمة، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
+    }
+    $now = Get-Date
+    if ($issued -gt $now.AddMinutes(5)) {
+        $result.Reason = 'الموافقة صادرة بتوقيت في المستقبل، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
+    }
+    if ($now -gt $expires) {
+        $result.Reason = 'الموافقة انتهت صلاحيتها، التنفيذ وقف. اطلب موافقة جديدة.'
+        return $result
+    }
+    if (Test-MizoApprovalConsumed -Approval $Approval) {
+        $result.Reason = 'الموافقة دي اتستخدمت قبل كده، وهي لمرة واحدة بس. التنفيذ وقف، اطلب موافقة جديدة.'
+        return $result
     }
     if ($actual -ne $expected) {
-        $result.Reason = 'قائمة الإجراءات اتغيرت بعد الموافقة (إضافة أو حذف أو تعديل مسار أو حجم)، التنفيذ وقف ومفيش حاجة اتنفذت. اعرض القائمة الجديدة وخد موافقة جديدة.'
+        $result.Reason = 'قائمة الإجراءات اتغيرت بعد الموافقة (إضافة أو حذف أو تعديل مسار أو حجم أو ملفات)، التنفيذ وقف ومفيش حاجة اتنفذت. اعرض القائمة الجديدة وخد موافقة جديدة.'
         return $result
     }
     $result.Valid = $true
@@ -620,21 +1139,32 @@ function Get-MizoDuplicates {
     .PARAMETER Files
         Pre-collected file objects/paths instead of searching folders.
     .PARAMETER MinSizeBytes
-        Only files larger than this are candidates. Default 1MB, as v3.1.2.
+        Only files larger than this are candidates. Default 1MB, as before.
+    .PARAMETER KeepPriorityPaths
+        Ordered folders deciding which copy is kept: a copy under an
+        earlier folder wins. The scan passes the user folders in the old
+        program's order (Downloads, Documents, Pictures, Videos, Desktop),
+        matching its "keep the first copy" behaviour. Without it, input
+        order decides.
     .OUTPUTS
-        Array of PSCustomObject: Name, Size, Hash, Keep (first copy, the one
-        proposed to stay), Duplicates (array of extra paths), WastedBytes.
+        Array of PSCustomObject: Name, Size, Hash, Keep (the copy proposed
+        to stay), Duplicates (array of extra paths), WastedBytes.
     .NOTES
-        Safety: read-only. Hashing runs ONLY on name+size candidates, never
-        on the whole disk. Same name+size but different content is NOT a
-        duplicate (v3.1.2 proposed those; the core confirms by hash first).
-        "Keep" is the first path in sorted order, for determinism.
+        Safety: read-only. Hashing runs ONLY on name+size candidates.
+        The same physical file reached twice (overlapping folders,
+        junction, or hardlinks to one file) is ONE copy, never a
+        duplicate of itself: entries are deduplicated by physical file
+        identity (volume serial + file index) before grouping, and extra
+        hardlinks of the kept file are not proposed (removing a hardlink
+        frees nothing). Same name+size but different content is NOT a
+        duplicate. Each extra copy appears in exactly one group.
     #>
     [CmdletBinding(DefaultParameterSetName = 'Paths')]
     param(
         [Parameter(ParameterSetName = 'Paths')][string[]]$Paths,
         [Parameter(ParameterSetName = 'Files')][array]$Files,
-        [long]$MinSizeBytes = 1MB
+        [long]$MinSizeBytes = 1MB,
+        [string[]]$KeepPriorityPaths
     )
     $all = @()
     if ($PSCmdlet.ParameterSetName -eq 'Files') {
@@ -651,28 +1181,68 @@ function Get-MizoDuplicates {
             }
         }
     }
-    $candidates = @($all | Where-Object { [long]$_.Length -gt $MinSizeBytes } |
-        Group-Object { $_.Name.ToLowerInvariant() + '|' + $_.Length } |
+    # Deduplicate the same physical file (overlap/hardlink/junction),
+    # keeping the highest-priority path as its representative.
+    $rankOf = {
+        param($FullName)
+        if ($KeepPriorityPaths) {
+            for ($i = 0; $i -lt $KeepPriorityPaths.Count; $i++) {
+                if (Test-MizoPathInside -Path $FullName -Parent $KeepPriorityPaths[$i]) { return $i }
+            }
+        }
+        return 9999
+    }
+    $byIdentity = @{}
+    $order = 0
+    foreach ($file in $all) {
+        $order++
+        if ([long]$file.Length -le $MinSizeBytes) { continue }
+        $identity = Get-MizoFileIdentity -Path $file.FullName
+        $entry = [PSCustomObject]@{
+            File = $file; Identity = $identity
+            Rank = (& $rankOf $file.FullName); Order = $order
+        }
+        if (-not $byIdentity.ContainsKey($identity)) {
+            $byIdentity[$identity] = $entry
+        } else {
+            $existing = $byIdentity[$identity]
+            if ($entry.Rank -lt $existing.Rank -or
+                ($entry.Rank -eq $existing.Rank -and $entry.Order -lt $existing.Order)) {
+                $byIdentity[$identity] = $entry
+            }
+        }
+    }
+    $unique = @($byIdentity.Values)
+    $candidates = @($unique |
+        Group-Object { $_.File.Name.ToLowerInvariant() + '|' + $_.File.Length } |
         Where-Object { $_.Count -gt 1 })
     $groups = @()
+    $proposedExtra = @{}
     foreach ($g in $candidates) {
         $byHash = @{}
-        foreach ($file in @($g.Group)) {
-            try { $hash = Get-MizoSha256 -Path $file.FullName } catch { continue }
+        foreach ($entry in @($g.Group)) {
+            try { $hash = Get-MizoSha256 -Path $entry.File.FullName } catch { continue }
             if (-not $byHash.ContainsKey($hash)) { $byHash[$hash] = @() }
-            $byHash[$hash] += $file
+            $byHash[$hash] += $entry
         }
         foreach ($hash in $byHash.Keys) {
-            $copies = @($byHash[$hash] | Sort-Object FullName)
+            $copies = @($byHash[$hash] | Sort-Object Rank, Order)
             if ($copies.Count -lt 2) { continue }
-            $extra = @($copies[1..($copies.Count - 1)] | ForEach-Object { $_.FullName })
+            $extra = @()
+            foreach ($copy in $copies[1..($copies.Count - 1)]) {
+                $key = $copy.File.FullName.ToLowerInvariant()
+                if ($proposedExtra.ContainsKey($key)) { continue }
+                $proposedExtra[$key] = $true
+                $extra += $copy.File.FullName
+            }
+            if ($extra.Count -eq 0) { continue }
             $groups += [PSCustomObject]@{
-                Name        = $copies[0].Name
-                Size        = [long]$copies[0].Length
+                Name        = $copies[0].File.Name
+                Size        = [long]$copies[0].File.Length
                 Hash        = $hash
-                Keep        = $copies[0].FullName
+                Keep        = $copies[0].File.FullName
                 Duplicates  = $extra
-                WastedBytes = [long]$copies[0].Length * $extra.Count
+                WastedBytes = [long]$copies[0].File.Length * $extra.Count
             }
         }
     }
@@ -783,6 +1353,9 @@ function Get-MizoPlayGamesInfo {
         Override for tests; defaults to %LOCALAPPDATA%.
     .PARAMETER UserProfile
         Override for tests; defaults to %USERPROFILE%.
+    .PARAMETER ProgramFiles
+        Override for tests; defaults to %ProgramFiles%. Passing it
+        (even empty) stops any read of the real machine's Program Files.
     .OUTPUTS
         PSCustomObject { Size, Paths } or $null (v3.1.2 contract).
     .NOTES
@@ -791,13 +1364,14 @@ function Get-MizoPlayGamesInfo {
         on another drive; the UI explains the safe alternative.
     #>
     [CmdletBinding()]
-    param([string]$LocalAppData, [string]$UserProfile)
+    param([string]$LocalAppData, [string]$UserProfile, [string]$ProgramFiles)
     if ([string]::IsNullOrWhiteSpace($LocalAppData)) { $LocalAppData = $env:LOCALAPPDATA }
     if ([string]::IsNullOrWhiteSpace($UserProfile)) { $UserProfile = $env:USERPROFILE }
+    if (-not $PSBoundParameters.ContainsKey('ProgramFiles')) { $ProgramFiles = $env:ProgramFiles }
     $candidates = @()
     if ($LocalAppData) { $candidates += Join-Path $LocalAppData 'Google\Play Games' }
     if ($UserProfile) { $candidates += Join-Path $UserProfile 'AppData\LocalLow\Google\Google Play Games' }
-    if ($env:ProgramFiles) { $candidates += Join-Path $env:ProgramFiles 'Google\Play Games' }
+    if ($ProgramFiles) { $candidates += Join-Path $ProgramFiles 'Google\Play Games' }
     $found = @()
     $total = [long]0
     foreach ($c in ($candidates | Select-Object -Unique)) {
@@ -845,6 +1419,12 @@ function Invoke-MizoScan {
         Skip Steam / Google Play Games detection.
     .PARAMETER RecycleBinSizeOverride
         Test hook: pretend the Recycle Bin holds this many bytes (-1 = real).
+    .PARAMETER ProgramFiles
+        Passed to Play Games detection; set it in tests so the real
+        machine's Program Files is never read.
+    .PARAMETER LogFile
+        When given, a 'SCAN done' line is appended like the old program.
+        Omitted (default) the scan writes nothing at all.
     .OUTPUTS
         PSCustomObject:
           Drives, UserFolders [{Path,Size}], LargestFiles [{Path,Size}],
@@ -857,6 +1437,10 @@ function Invoke-MizoScan {
         Safe | Review | Move for programmatic use.
     .NOTES
         Safety: READ-ONLY. A scan never deletes, moves or elevates.
+        temp/cache proposals carry the explicit file list measured here
+        (Files) and the recycle proposal carries a fingerprint of the
+        bin's current contents (Snapshot); execution re-measures and
+        refuses any difference. The same file is never proposed twice.
         Thresholds are v3.1.2's: temp >1 day, old downloads >90 days and
         >10MB (top 15), duplicates >1MB, moveD files >500MB on C (top 20),
         app caches >10MB, installers in Downloads >100MB (top 10).
@@ -874,12 +1458,15 @@ function Invoke-MizoScan {
         [string]$MoveTargetRoot,
         [switch]$IncludeDeepScan,
         [switch]$SkipGames,
-        [long]$RecycleBinSizeOverride = -1
+        [long]$RecycleBinSizeOverride = -1,
+        [string]$ProgramFiles,
+        [string]$LogFile
     )
     if ([string]::IsNullOrWhiteSpace($UserProfile)) { $UserProfile = $env:USERPROFILE }
     if ([string]::IsNullOrWhiteSpace($LocalAppData)) { $LocalAppData = $env:LOCALAPPDATA }
     if ([string]::IsNullOrWhiteSpace($AppData)) { $AppData = $env:APPDATA }
     if ([string]::IsNullOrWhiteSpace($TempPath)) { $TempPath = $env:TEMP }
+    if (-not $PSBoundParameters.ContainsKey('ProgramFiles')) { $ProgramFiles = $env:ProgramFiles }
     if ([string]::IsNullOrWhiteSpace($BackupRoot)) {
         if ($UserProfile) { $BackupRoot = Join-Path $UserProfile 'Mizo-Organizer-Backup' }
         else { $BackupRoot = (Get-MizoPaths).BackupRoot }
@@ -891,13 +1478,42 @@ function Invoke-MizoScan {
 
     $proposals = New-Object System.Collections.ArrayList
     $lines = New-Object System.Collections.ArrayList
+    $proposedSources = @{}
     $addProposal = {
-        param($Category, $CategoryKey, $Title, $Size, $Action, $Path, $Extra, $Destination)
+        param($Category, $CategoryKey, $Title, $Size, $Action, $Path, $Extra, $Destination, $Files, $Snapshot)
+        # One proposal per source file: a file that is both an old
+        # download and a duplicate (etc.) is proposed once, first wins,
+        # so totals never double-count it.
+        if ($Action -in @('backup', 'moveD', 'move') -and $Path) {
+            $key = ([string]$Path).ToLowerInvariant()
+            if ($proposedSources.ContainsKey($key)) { return }
+            $proposedSources[$key] = $true
+        }
         [void]$proposals.Add([PSCustomObject]@{
             Category = $Category; CategoryKey = $CategoryKey; Title = $Title
             Size = [long]$Size; Action = $Action; Path = $Path; Extra = $Extra
             Destination = $Destination
+            Files = @($Files); Snapshot = [string]$Snapshot
         })
+    }
+    $collectFiles = {
+        param([string]$Root, [switch]$Recursive, $OlderThan)
+        $list = @()
+        if ($Root -and (Test-Path -LiteralPath $Root)) {
+            $items = if ($Recursive) {
+                Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue
+            } else {
+                Get-ChildItem -LiteralPath $Root -File -Force -ErrorAction SilentlyContinue
+            }
+            foreach ($item in @($items)) {
+                if ($OlderThan -and $item.LastWriteTime -ge $OlderThan) { continue }
+                $list += [PSCustomObject]@{
+                    Path = $item.FullName; Size = [long]$item.Length
+                    LastWriteTimeUtc = $item.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+                }
+            }
+        }
+        return $list
     }
 
     $drives = @(Get-MizoDriveInfo -Letters @('C', 'D'))
@@ -924,9 +1540,17 @@ function Invoke-MizoScan {
     }
 
     $allFiles = @()
+    $seenIdentity = @{}
     foreach ($f in $userFolders) {
         if (Test-Path -LiteralPath $f) {
-            $allFiles += Get-ChildItem -LiteralPath $f -Recurse -File -Force -ErrorAction SilentlyContinue
+            foreach ($file in @(Get-ChildItem -LiteralPath $f -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                # Overlapping user folders / junctions / hardlinks must not
+                # count (or propose) the same physical file twice.
+                $identity = Get-MizoFileIdentity -Path $file.FullName
+                if ($seenIdentity.ContainsKey($identity)) { continue }
+                $seenIdentity[$identity] = $true
+                $allFiles += $file
+            }
         }
     }
     $largest = @($allFiles | Sort-Object Length -Descending | Select-Object -First 10 |
@@ -937,14 +1561,14 @@ function Invoke-MizoScan {
         [void]$lines.Add('  ' + (Format-MizoSize $lf.Size) + '  -  ' + $lf.Path)
     }
 
-    # Safe: user temp older than 1 day
+    # Safe: user temp older than 1 day (explicit file list, fixed now)
     if ($TempPath -and (Test-Path -LiteralPath $TempPath)) {
-        $tempSize = [long]0
         $cutoff = (Get-Date).AddDays(-1)
-        Get-ChildItem -LiteralPath $TempPath -Recurse -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt $cutoff } | ForEach-Object { $tempSize += $_.Length }
+        $tempFiles = @(& $collectFiles $TempPath -Recursive -OlderThan $cutoff)
+        $tempSize = [long]0
+        foreach ($tf in $tempFiles) { $tempSize += $tf.Size }
         if ($tempSize -gt 0) {
-            & $addProposal 'آمن للمسح' 'Safe' 'ملفات مؤقتة قديمة (لسلة المحذوفات)' $tempSize 'temp' $TempPath '' ''
+            & $addProposal 'آمن للمسح' 'Safe' 'ملفات مؤقتة قديمة (لسلة المحذوفات)' $tempSize 'temp' $TempPath '' '' $tempFiles ''
         }
     }
 
@@ -955,9 +1579,11 @@ function Invoke-MizoScan {
         $caches += @{ Name = 'كاش مايكروسوفت إيدج'; Path = (Join-Path $LocalAppData 'Microsoft\Edge\User Data\Default\Cache') }
     }
     foreach ($c in $caches) {
-        $s = Get-MizoFolderSize -Path $c.Path
+        $cacheFiles = @(& $collectFiles $c.Path -Recursive)
+        $s = [long]0
+        foreach ($cf in $cacheFiles) { $s += $cf.Size }
         if ($s -gt 0) {
-            & $addProposal 'آمن للمسح' 'Safe' ($c.Name + ' (لسلة المحذوفات، اقفل المتصفح الأول)') $s 'cache' $c.Path '' ''
+            & $addProposal 'آمن للمسح' 'Safe' ($c.Name + ' (لسلة المحذوفات، اقفل المتصفح الأول)') $s 'cache' $c.Path '' '' $cacheFiles ''
         }
     }
     if ($AppData) {
@@ -965,27 +1591,32 @@ function Invoke-MizoScan {
         if (Test-Path -LiteralPath $ffRoot) {
             Get-ChildItem -LiteralPath $ffRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
                 $p = Join-Path $_.FullName 'cache2'
-                $s = Get-MizoFolderSize -Path $p
+                $cacheFiles = @(& $collectFiles $p -Recursive)
+                $s = [long]0
+                foreach ($cf in $cacheFiles) { $s += $cf.Size }
                 if ($s -gt 0) {
-                    & $addProposal 'آمن للمسح' 'Safe' 'كاش فايرفوكس (لسلة المحذوفات، اقفل المتصفح الأول)' $s 'cache' $p '' ''
+                    & $addProposal 'آمن للمسح' 'Safe' 'كاش فايرفوكس (لسلة المحذوفات، اقفل المتصفح الأول)' $s 'cache' $p '' '' $cacheFiles ''
                 }
             }
         }
     }
 
-    # Safe: recycle bin size (emptying it needs its own separate approval)
+    # Safe: recycle bin (emptying needs its own separate approval, bound
+    # to a fingerprint of the bin's contents right now)
     $binSize = [long]0
+    $binSnapshot = ''
     if ($RecycleBinSizeOverride -ge 0) {
         $binSize = $RecycleBinSizeOverride
-    } elseif (Test-MizoWindows) {
-        try {
-            $shell = New-Object -ComObject Shell.Application
-            $bin = $shell.Namespace(10)
-            foreach ($it in $bin.Items()) { $binSize += [long]$it.Size }
-        } catch { }
+        $binSnapshot = 'v1:override-' + $RecycleBinSizeOverride + ':' + $binSize + ':0'
+    } else {
+        $binState = Get-MizoRecycleBinState
+        if ($binState.Available) {
+            $binSize = [long]$binState.Size
+            $binSnapshot = 'v1:' + $binState.Fingerprint + ':' + $binState.Size + ':' + $binState.Count
+        }
     }
     if ($binSize -gt 0) {
-        & $addProposal 'آمن للمسح' 'Safe' 'تفريغ سلة المحذوفات (مسح نهائي، هيطلب تأكيد إضافي)' $binSize 'recycle' '' '' ''
+        & $addProposal 'آمن للمسح' 'Safe' 'تفريغ سلة المحذوفات (مسح نهائي، هيطلب تأكيد إضافي)' $binSize 'recycle' '' '' '' @() $binSnapshot
     }
 
     # Review: old downloads > 90 days
@@ -996,14 +1627,14 @@ function Invoke-MizoScan {
         Get-ChildItem -LiteralPath $downloads -File -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt $oldCutoff -and $_.Length -gt 10MB } |
             Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object {
-                & $addProposal 'يحتاج مراجعة' 'Review' ('تنزيل قديم: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName '' $backupDir
+                & $addProposal 'يحتاج مراجعة' 'Review' ('تنزيل قديم: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName '' $backupDir @() ''
             }
     }
 
     # Review: confirmed duplicates, keep the first copy
-    foreach ($dup in @(Get-MizoDuplicates -Files $allFiles)) {
+    foreach ($dup in @(Get-MizoDuplicates -Files $allFiles -KeepPriorityPaths $userFolders)) {
         foreach ($extraPath in $dup.Duplicates) {
-            & $addProposal 'يحتاج مراجعة' 'Review' ('نسخة مكررة: ' + $extraPath + ' (هيتنقل لمجلد احتياطي)') ([long]$dup.Size) 'backup' $extraPath ('keep:' + $dup.Keep) $backupDir
+            & $addProposal 'يحتاج مراجعة' 'Review' ('نسخة مكررة: ' + $extraPath + ' (هيتنقل لمجلد احتياطي)') ([long]$dup.Size) 'backup' $extraPath ('keep:' + $dup.Keep) $backupDir @() ''
         }
     }
 
@@ -1013,7 +1644,7 @@ function Invoke-MizoScan {
         $allFiles | Where-Object { $_.Length -gt 500MB -and ($moveRootGiven -or $_.FullName -like 'C:\*') } |
             Sort-Object Length -Descending | Select-Object -First 20 | ForEach-Object {
                 $folderName = Split-Path (Split-Path $_.FullName -Parent) -Leaf
-                & $addProposal 'قابل للنقل لـ D' 'Move' $_.Name ([long]$_.Length) 'moveD' $_.FullName $folderName (Join-Path $MoveTargetRoot $folderName)
+                & $addProposal 'قابل للنقل لـ D' 'Move' $_.Name ([long]$_.Length) 'moveD' $_.FullName $folderName (Join-Path $MoveTargetRoot $folderName) @() ''
             }
     } else {
         [void]$lines.Add('')
@@ -1026,7 +1657,7 @@ function Invoke-MizoScan {
     if (-not $SkipGames) {
         try {
             $steamOnC = @(Get-MizoSteamGames | Where-Object { $_.Drive -eq 'C' })
-            $playGames = Get-MizoPlayGamesInfo -LocalAppData $LocalAppData -UserProfile $UserProfile
+            $playGames = Get-MizoPlayGamesInfo -LocalAppData $LocalAppData -UserProfile $UserProfile -ProgramFiles $ProgramFiles
             if ($steamOnC.Count -gt 0 -or $null -ne $playGames) {
                 [void]$lines.Add('')
                 [void]$lines.Add('ألعاب كبيرة على قرص C (الأحسن تتنقل لـ D مش تتمسح، دوس زرار «انقل الألعاب لـ D»):')
@@ -1135,9 +1766,11 @@ function Invoke-MizoScan {
         $appCaches += @{ Name = 'تقارير أخطاء ويندوز'; Path = (Join-Path $LocalAppData 'Microsoft\Windows\WER') }
     }
     foreach ($c in $appCaches) {
-        $sz = Get-MizoFolderSize -Path $c.Path
+        $cacheFiles = @(& $collectFiles $c.Path -Recursive)
+        $sz = [long]0
+        foreach ($cf in $cacheFiles) { $sz += $cf.Size }
         if ($sz -gt 10MB) {
-            & $addProposal 'آمن للمسح' 'Safe' ($c.Name + ' (لسلة المحذوفات، اقفل البرنامج الأول)') $sz 'cache' $c.Path '' ''
+            & $addProposal 'آمن للمسح' 'Safe' ($c.Name + ' (لسلة المحذوفات، اقفل البرنامج الأول)') $sz 'cache' $c.Path '' '' $cacheFiles ''
         }
     }
 
@@ -1146,7 +1779,7 @@ function Invoke-MizoScan {
         Get-ChildItem -LiteralPath $downloads -File -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.Length -gt 100MB -and $_.Extension -in @('.exe', '.msi', '.iso', '.zip', '.rar') } |
             Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
-                & $addProposal 'يحتاج مراجعة' 'Review' ('ملف تثبيت كبير في التنزيلات: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName '' $backupDir
+                & $addProposal 'يحتاج مراجعة' 'Review' ('ملف تثبيت كبير في التنزيلات: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName '' $backupDir @() ''
             }
     }
 
@@ -1159,6 +1792,9 @@ function Invoke-MizoScan {
     [void]$lines.Add('')
     [void]$lines.Add('اللي ممكن يتوفر: آمن للمسح ' + (Format-MizoSize $safeTotal) + '، يحتاج مراجعتك ' + (Format-MizoSize $reviewTotal) + '، قابل للنقل لـ D ' + (Format-MizoSize $moveTotal) + '.')
     [void]$lines.Add('مفيش حاجة اتمسحت أو اتنقلت. علّم على اللي توافق عليه وبعدين دوس تنفيذ.')
+    if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
+        Write-MizoLog -Text 'SCAN done' -LogFile $LogFile
+    }
 
     return [PSCustomObject]@{
         Drives        = $drives
@@ -1185,15 +1821,20 @@ function Invoke-MizoScan {
 function Invoke-MizoMoveVerified {
     <#
     .SYNOPSIS
-        Moves a file/folder safely: rename on the same drive, verified copy
-        across drives.
+        Moves a file/folder safely: rename on the same volume, verified
+        copy across volumes.
     .PARAMETER Source
         File or folder to move. Protected paths are refused.
     .PARAMETER DestinationDir
-        Destination directory (created if missing). Name collisions get the
-        v3.1.2 "name (1).ext" treatment; the final path is returned.
+        Destination directory (created if missing). Refused when it is a
+        protected path, inside the source itself, or inside the program's
+        own install folder. Name collisions get the "name (1).ext"
+        treatment; the final path is returned.
+    .PARAMETER ProgramDir
+        The program install folder moves must never land in. Defaults to
+        the standard install root.
     .PARAMETER ForceCrossDrive
-        Treat as cross-drive even on one volume (tests / extra caution).
+        Treat as cross-volume even on one volume (tests / extra caution).
     .PARAMETER HashProvider
         Test hook: scriptblock taking a path and returning its SHA256 hex.
         Defaults to Get-FileHash. Lets tests simulate a corrupted copy.
@@ -1202,26 +1843,32 @@ function Invoke-MizoMoveVerified {
     .OUTPUTS
         PSCustomObject: Success, Method (SameDrive | CrossDriveVerified |
         Refused | Failed), Source, Destination (final path or $null),
-        Hash (verified SHA256 for files), SourceRecycled [bool], Error.
+        Hash (verified SHA256 for files), SourceRecycled [bool],
+        CrossVolume [bool], Error.
     .NOTES
-        Safety: cross-drive = copy, SHA256(source) vs SHA256(copy) for every
-        file, and ONLY on a full match is the original sent to the Recycle
-        Bin (never permanently deleted). On any mismatch the original stays
-        untouched, the bad copy is sent to the Recycle Bin, and Success is
-        $false with a clear Arabic Error. Same-drive is a direct rename,
-        exactly like Move-Safe in v3.1.2.
+        Safety: the real volume is detected by volume GUID, so a mount
+        point, junction/symlink, SUBST drive or UNC path counts as
+        crossing and forces copy + SHA256 verification of every file;
+        only on a full match is the original sent to the Recycle Bin
+        (never permanently deleted). On any mismatch or copy failure the
+        original stays untouched and the partial/bad copy is sent to the
+        Recycle Bin; if even that cleanup fails, the leftover path is
+        reported in Error and the log - never silently left. Same-volume
+        is a direct rename, exactly like Move-Safe in the old program.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$Source,
         [Parameter(Mandatory = $true)][string]$DestinationDir,
+        [string]$ProgramDir,
         [switch]$ForceCrossDrive,
         [scriptblock]$HashProvider,
         [string]$LogFile
     )
     $result = [PSCustomObject]@{
         Success = $false; Method = 'Failed'; Source = $Source
-        Destination = $null; Hash = $null; SourceRecycled = $false; Error = ''
+        Destination = $null; Hash = $null; SourceRecycled = $false
+        CrossVolume = $false; Error = ''
     }
     if (Test-MizoProtectedPath -Path $Source) {
         $result.Method = 'Refused'
@@ -1232,14 +1879,36 @@ function Invoke-MizoMoveVerified {
         $result.Error = 'المصدر مش موجود: ' + $Source
         return $result
     }
+    # Destination guards, checked on canonical paths BEFORE creating
+    # anything: never into a protected folder, never into the source
+    # itself, never into the program's own folder.
+    if ([string]::IsNullOrWhiteSpace($DestinationDir) -or
+        (Test-MizoProtectedPath -Path $DestinationDir)) {
+        $result.Method = 'Refused'
+        $result.Error = 'وجهة النقل محمية أو غير صالحة، اترفض النقل: ' + $DestinationDir
+        return $result
+    }
+    if (Test-MizoPathInside -Path $DestinationDir -Parent $Source) {
+        $result.Method = 'Refused'
+        $result.Error = 'وجهة النقل جوه المصدر نفسه، اترفض النقل: ' + $DestinationDir
+        return $result
+    }
+    if ([string]::IsNullOrWhiteSpace($ProgramDir)) {
+        $ProgramDir = (Get-MizoPaths).InstallRoot
+    }
+    if ((Test-MizoPathInside -Path $DestinationDir -Parent $ProgramDir) -and
+        -not (Test-MizoPathInside -Path $Source -Parent $ProgramDir)) {
+        $result.Method = 'Refused'
+        $result.Error = 'وجهة النقل جوه مجلد البرنامج نفسه، اترفض النقل: ' + $DestinationDir
+        return $result
+    }
     if (-not (Test-Path -LiteralPath $DestinationDir)) {
         New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null
     }
     $dest = Get-MizoUniqueDest -Dest (Join-Path $DestinationDir (Split-Path $Source -Leaf))
-
-    $srcRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Source))
-    $dstRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($DestinationDir))
-    $crossDrive = $ForceCrossDrive -or ($srcRoot -ine $dstRoot)
+    $crossDrive = [bool]$ForceCrossDrive -or
+        (Test-MizoCrossVolume -Source $Source -DestinationDir $DestinationDir)
+    $result.CrossVolume = $crossDrive
 
     if (-not $crossDrive) {
         try {
@@ -1255,16 +1924,28 @@ function Invoke-MizoMoveVerified {
         }
     }
 
-    # Cross-drive: copy -> verify every file -> recycle the original.
+    # Cross-volume: copy -> verify every file -> recycle the original.
     $hashOf = {
-        param($p)
-        if ($HashProvider) { return ([string](& $HashProvider $p)).ToLowerInvariant() }
-        return (Get-MizoSha256 -Path $p)
+        param($pp)
+        if ($HashProvider) { return ([string](& $HashProvider $pp)).ToLowerInvariant() }
+        return (Get-MizoSha256 -Path $pp)
+    }
+    $cleanupPartial = {
+        param([string]$PartialPath, [string]$Why)
+        if (-not (Test-Path -LiteralPath $PartialPath)) { return '' }
+        if (Send-MizoToRecycleBin -Path $PartialPath) {
+            Write-MizoLog -Text ('MOVE cleanup: partial copy sent to recycle bin (' + $Why + '): ' + $PartialPath) -LogFile $LogFile
+            return ''
+        }
+        Write-MizoLog -Text ('MOVE cleanup FAILED (' + $Why + '), partial copy left at: ' + $PartialPath) -LogFile $LogFile
+        return (' النسخة الناقصة/الفاسدة معرفتش أشيلها ولسه موجودة هنا: ' + $PartialPath)
     }
     try {
         Copy-Item -LiteralPath $Source -Destination $dest -Recurse -Force -ErrorAction Stop
     } catch {
         $result.Error = 'النسخ لقرص تاني فشل والأصل زي ما هو: ' + $_.Exception.Message
+        $result.Error += (& $cleanupPartial $dest 'copy failed')
+        Write-MizoLog -Text ('MOVE copy failed, original kept: ' + $Source + ' -> ' + $dest) -LogFile $LogFile
         return $result
     }
     $mismatch = $null
@@ -1294,7 +1975,7 @@ function Invoke-MizoMoveVerified {
         if (-not $result.Error) {
             $result.Error = 'بصمة النسخة مش مطابقة للأصل، فالأصل فضل مكانه ومتحذفش. الملف المختلف: ' + $mismatch
         }
-        [void](Send-MizoToRecycleBin -Path $dest)
+        $result.Error += (& $cleanupPartial $dest 'hash mismatch')
         Write-MizoLog -Text ('MOVE REFUSED hash mismatch, original kept: ' + $Source + ' -> ' + $dest) -LogFile $LogFile
         return $result
     }
@@ -1308,7 +1989,8 @@ function Invoke-MizoMoveVerified {
         Write-MizoLog -Text ('MOVE (verified copy, original to recycle bin): ' + $Source + ' -> ' + $dest) -LogFile $LogFile
     } else {
         # Copy is verified and in place; original also remains. That is a
-        # duplicate, never data loss - report it plainly.
+        # duplicate, never data loss - report it plainly. Callers must not
+        # record this as a completed move (no last-move entry).
         $result.Success = $false
         $result.Error = 'النسخة اتنقلت واتحقق منها، بس معرفتش أبعت الأصل لسلة المحذوفات فهو لسه مكانه: ' + $Source
         Write-MizoLog -Text ('MOVE copy verified but original NOT recycled: ' + $Source + ' -> ' + $dest) -LogFile $LogFile
@@ -1326,51 +2008,59 @@ function Invoke-MizoExecute {
         Executes exactly the approved action list - nothing more, nothing less.
     .PARAMETER Actions
         Actions to run (temp/cache/recycle/backup/moveD/move). Convert scan
-        proposals with New-MizoAction -Type $p.Action -Source $p.Path
-        -Destination $p.Destination -Size $p.Size.
+        proposals with ConvertTo-MizoAction so explicit file lists and the
+        recycle snapshot are preserved.
     .PARAMETER Approval
-        Approval from New-MizoApproval for THIS list. Verified first; any
-        difference aborts before anything runs.
+        Approval from New-MizoApproval -Purpose 'execute' for THIS list.
+        Verified first; any difference aborts before anything runs. The
+        approval is consumed when execution starts (single-use).
     .PARAMETER RecycleBinApproval
-        Separate approval covering ONLY the recycle action(s), required when
-        the plan empties the Recycle Bin (the one permanent deletion).
-        Must be a different approval object than -Approval.
+        Separate approval (Purpose 'recycle-bin') covering ONLY the
+        recycle action(s), required when the plan empties the Recycle
+        Bin (the one permanent deletion). Must differ from -Approval.
     .PARAMETER Paths
         Path set from Get-MizoPaths (log + last-move locations).
+    .PARAMETER RecycleBinStateOverride
+        Test hook: a Get-MizoRecycleBinState-shaped object to compare the
+        approved bin snapshot against instead of reading the real bin.
     .OUTPUTS
         PSCustomObject: Success [bool], Error (Arabic, '' on success),
         Done, Failed, Results [{Type, Source, Destination, Success, Error}],
-        MovePairs [{From, To}], LastMoveFile.
+        MovePairs [{From, To}], LastMoveFile, RescanRecommended.
     .NOTES
-        Safety: approval fingerprint mismatch = zero actions executed.
-        temp/cache go to the Recycle Bin only; backup/moveD/move use
-        Invoke-MizoMoveVerified; protected paths are refused per action.
-        Successful moves are saved to data\last-move.json (v3.1.2 format)
-        for Invoke-MizoUndo, and every step is logged.
+        Safety: before ANY action runs, reality is re-measured against
+        what was approved - every file's existence/size (and timestamp
+        for temp/cache lists), move sources' sizes, and the Recycle
+        Bin's content fingerprint. Any difference refuses the whole
+        plan with zero actions executed. temp/cache send exactly the
+        approved explicit file list to the Recycle Bin (the folder is
+        never re-enumerated, so files created after the scan are safe).
+        backup/moveD/move use Invoke-MizoMoveVerified with destination
+        guards. Only fully successful moves are recorded in
+        data\last-move.json. The old program re-scanned automatically
+        after executing; the core sets RescanRecommended instead and the
+        caller re-scans.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions,
         [Parameter(Mandatory = $true)]$Approval,
         $RecycleBinApproval,
-        $Paths
+        $Paths,
+        $RecycleBinStateOverride
     )
     if ($null -eq $Paths) { $Paths = Get-MizoPaths }
-    $normalised = @($Actions | ForEach-Object {
-        New-MizoAction -Type ([string](Get-MizoProp $_ 'Type' (Get-MizoProp $_ 'Action' ''))) `
-            -Source ([string](Get-MizoProp $_ 'Source' (Get-MizoProp $_ 'Path' ''))) `
-            -Destination ([string](Get-MizoProp $_ 'Destination' '')) `
-            -Size ([long](Get-MizoProp $_ 'Size' 0))
-    })
+    $normalised = @($Actions | ForEach-Object { ConvertTo-MizoAction -InputObject $_ })
     $outcome = [PSCustomObject]@{
         Success = $false; Error = ''; Done = 0; Failed = 0
         Results = @(); MovePairs = @(); LastMoveFile = $Paths.LastMoveFile
+        RescanRecommended = $false
     }
     if ($normalised.Count -eq 0) {
         $outcome.Error = 'مفيش إجراءات للتنفيذ.'
         return $outcome
     }
-    $check = Test-MizoApproval -Approval $Approval -Actions $normalised
+    $check = Test-MizoApproval -Approval $Approval -Actions $normalised -ExpectedPurpose 'execute'
     if (-not $check.Valid) {
         $outcome.Error = $check.Reason
         Write-MizoLog -Text ('EXECUTE refused: approval mismatch (' + $check.ApprovalId + ')') -LogFile $Paths.LogFile
@@ -1386,12 +2076,111 @@ function Invoke-MizoExecute {
             $outcome.Error = 'موافقة تفريغ السلة لازم تكون منفصلة عن موافقة التنفيذ العامة. التنفيذ وقف.'
             return $outcome
         }
-        $recycleCheck = Test-MizoApproval -Approval $RecycleBinApproval -Actions $recycleActions
+        $recycleCheck = Test-MizoApproval -Approval $RecycleBinApproval -Actions $recycleActions -ExpectedPurpose 'recycle-bin'
         if (-not $recycleCheck.Valid) {
             $outcome.Error = 'موافقة تفريغ السلة مش مطابقة: ' + $recycleCheck.Reason
             return $outcome
         }
     }
+
+    # --- Re-measure reality against the approved plan (all or nothing) ---
+    $problems = @()
+    foreach ($action in $normalised) {
+        switch ($action.Type) {
+            { $_ -in @('temp', 'cache') } {
+                if (Test-MizoProtectedPath -Path $action.Source) {
+                    $problems += ('مسار محمي: ' + $action.Source); break
+                }
+                if (@($action.Files).Count -eq 0) {
+                    $problems += ('إجراء ' + $action.Type + ' من غير قائمة ملفات صريحة من الفحص، اترفض: ' + $action.Source)
+                    break
+                }
+                $sum = [long]0
+                foreach ($f in @($action.Files)) {
+                    $sum += [long]$f.Size
+                    if (Test-MizoProtectedPath -Path $f.Path) {
+                        $problems += ('ملف في مسار محمي: ' + $f.Path); continue
+                    }
+                    if (-not (Test-MizoPathInside -Path $f.Path -Parent $action.Source)) {
+                        $problems += ('ملف بره مجلد الإجراء المعتمد: ' + $f.Path); continue
+                    }
+                    $item = Get-Item -LiteralPath $f.Path -Force -ErrorAction SilentlyContinue
+                    if ($null -eq $item -or $item.PSIsContainer) {
+                        $problems += ('ملف كان في القائمة المعتمدة ومبقاش موجود: ' + $f.Path); continue
+                    }
+                    if ([long]$item.Length -ne [long]$f.Size) {
+                        $problems += ('حجم ملف اتغير بعد الموافقة: ' + $f.Path +
+                            ' (المعتمد ' + $f.Size + '، الحالي ' + $item.Length + ')')
+                        continue
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace([string]$f.LastWriteTimeUtc)) {
+                        $nowStamp = $item.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ')
+                        if ($nowStamp -ne [string]$f.LastWriteTimeUtc) {
+                            $problems += ('ملف اتعدل بعد الموافقة: ' + $f.Path)
+                        }
+                    }
+                }
+                if ($sum -ne [long]$action.Size) {
+                    $problems += ('مجموع أحجام قائمة ' + $action.Type + ' مش مطابق للحجم المعتمد: ' + $action.Source)
+                }
+            }
+            'recycle' {
+                $state = $RecycleBinStateOverride
+                if ($null -eq $state) { $state = Get-MizoRecycleBinState }
+                if (-not $state.Available) {
+                    $problems += 'معرفتش أقرأ محتوى سلة المحذوفات الحالي عشان أقارنه بالمعتمد، فتفريغها اترفض.'
+                    break
+                }
+                $currentSnapshot = 'v1:' + $state.Fingerprint + ':' + $state.Size + ':' + $state.Count
+                if ([string]::IsNullOrWhiteSpace([string]$action.Snapshot) -or
+                    $currentSnapshot -ne [string]$action.Snapshot) {
+                    $problems += 'محتوى سلة المحذوفات اتغير بعد الموافقة، فتفريغها اترفض. اعمل فحص جديد وخد موافقة جديدة.'
+                }
+                if ([long]$state.Size -ne [long]$action.Size) {
+                    $problems += 'حجم سلة المحذوفات الحالي مش مطابق للحجم المعتمد.'
+                }
+            }
+            { $_ -in @('backup', 'moveD', 'move') } {
+                if ([string]::IsNullOrWhiteSpace($action.Destination)) {
+                    $problems += ('مفيش وجهة محددة للنقل: ' + $action.Source); break
+                }
+                if (Test-MizoProtectedPath -Path $action.Source) {
+                    $problems += ('مسار محمي: ' + $action.Source); break
+                }
+                if (Test-MizoProtectedPath -Path $action.Destination) {
+                    $problems += ('وجهة نقل محمية: ' + $action.Destination); break
+                }
+                if (Test-MizoPathInside -Path $action.Destination -Parent $action.Source) {
+                    $problems += ('وجهة النقل جوه المصدر: ' + $action.Destination); break
+                }
+                if ((Test-MizoPathInside -Path $action.Destination -Parent $Paths.InstallRoot) -and
+                    -not (Test-MizoPathInside -Path $action.Source -Parent $Paths.InstallRoot)) {
+                    $problems += ('وجهة النقل جوه مجلد البرنامج: ' + $action.Destination); break
+                }
+                $measured = Get-MizoMeasuredSize -Path $action.Source
+                if ($null -eq $measured) {
+                    $problems += ('المصدر المعتمد مبقاش موجود: ' + $action.Source); break
+                }
+                if ([long]$measured -ne [long]$action.Size) {
+                    $problems += ('حجم المصدر اتغير بعد الموافقة: ' + $action.Source +
+                        ' (المعتمد ' + $action.Size + '، الحالي ' + $measured + ')')
+                }
+            }
+            default {
+                $problems += ('نوع إجراء غير معروف: ' + $action.Type)
+            }
+        }
+    }
+    if ($problems.Count -gt 0) {
+        $outcome.Error = 'التنفيذ وقف ومفيش حاجة اتنفذت، عشان الحالة الفعلية مختلفة عن اللي اتوافق عليه: ' +
+            ($problems -join '؛ ')
+        Write-MizoLog -Text ('EXECUTE refused: state changed since approval (' + $problems.Count + ' problem(s))') -LogFile $Paths.LogFile
+        return $outcome
+    }
+
+    # Execution starts: approvals are single-use from here.
+    Register-MizoApprovalConsumed -Approval $Approval
+    if ($null -ne $RecycleBinApproval) { Register-MizoApprovalConsumed -Approval $RecycleBinApproval }
 
     $results = @()
     $movePairs = New-Object System.Collections.ArrayList
@@ -1400,25 +2189,19 @@ function Invoke-MizoExecute {
         $err = ''
         $finalDest = $action.Destination
         switch ($action.Type) {
-            'temp' {
-                if (Test-MizoProtectedPath -Path $action.Source) {
-                    $err = 'مسار محمي، اترفض.'
-                } else {
-                    $cutoff = (Get-Date).AddDays(-1)
-                    Get-ChildItem -LiteralPath $action.Source -Recurse -File -Force -ErrorAction SilentlyContinue |
-                        Where-Object { $_.LastWriteTime -lt $cutoff } | ForEach-Object {
-                            if (Send-MizoToRecycleBin -Path $_.FullName) { $ok = $true }
-                        }
-                    Write-MizoLog -Text 'TEMP cleaned to recycle bin' -LogFile $Paths.LogFile
+            { $_ -in @('temp', 'cache') } {
+                $sent = 0; $failedFiles = @()
+                foreach ($f in @($action.Files)) {
+                    if (Send-MizoToRecycleBin -Path $f.Path) { $sent++ }
+                    else { $failedFiles += $f.Path }
                 }
-            }
-            'cache' {
-                if (Test-MizoProtectedPath -Path $action.Source) {
-                    $err = 'مسار محمي، اترفض.'
+                $ok = ($failedFiles.Count -eq 0)
+                if (-not $ok) {
+                    $err = 'معرفتش أبعت ' + $failedFiles.Count + ' ملف لسلة المحذوفات: ' + ($failedFiles -join '؛ ')
+                }
+                if ($action.Type -eq 'temp') {
+                    Write-MizoLog -Text 'TEMP cleaned to recycle bin' -LogFile $Paths.LogFile
                 } else {
-                    Get-ChildItem -LiteralPath $action.Source -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                        if (Send-MizoToRecycleBin -Path $_.FullName) { $ok = $true }
-                    }
                     Write-MizoLog -Text ('CACHE cleaned to recycle bin: ' + $action.Source) -LogFile $Paths.LogFile
                 }
             }
@@ -1431,21 +2214,18 @@ function Invoke-MizoExecute {
                 }
             }
             { $_ -in @('backup', 'moveD', 'move') } {
-                if ([string]::IsNullOrWhiteSpace($action.Destination)) {
-                    $err = 'مفيش وجهة محددة للنقل، اترفض.'
-                } else {
-                    $moved = Invoke-MizoMoveVerified -Source $action.Source `
-                        -DestinationDir $action.Destination -LogFile $Paths.LogFile
-                    $ok = $moved.Success
-                    $err = $moved.Error
-                    $finalDest = $moved.Destination
-                    if ($moved.Destination) {
-                        [void]$movePairs.Add([PSCustomObject]@{ From = $action.Source; To = $moved.Destination })
-                    }
+                $moved = Invoke-MizoMoveVerified -Source $action.Source `
+                    -DestinationDir $action.Destination -ProgramDir $Paths.InstallRoot `
+                    -LogFile $Paths.LogFile
+                $ok = $moved.Success
+                $err = $moved.Error
+                $finalDest = $moved.Destination
+                # Only a fully successful move is recorded for undo; a
+                # verified copy whose original could not be recycled is
+                # NOT a completed move and must not enter last-move.
+                if ($moved.Success -and $moved.Destination) {
+                    [void]$movePairs.Add([PSCustomObject]@{ From = $action.Source; To = $moved.Destination })
                 }
-            }
-            default {
-                $err = 'نوع إجراء غير معروف: ' + $action.Type
             }
         }
         if ($ok) { $outcome.Done++ } else { $outcome.Failed++ }
@@ -1459,14 +2239,15 @@ function Invoke-MizoExecute {
         if ($dir -and -not (Test-Path -LiteralPath $dir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        # Same {From,To} array format as v3.1.2; -InputObject keeps it an
-        # array even for a single pair (v3.1.2 could write a lone object).
+        # Same {From,To} array format as before; -InputObject keeps it an
+        # array even for a single pair (the old code could write a lone object).
         ConvertTo-Json -InputObject @($movePairs) -Depth 4 |
             Set-Content -LiteralPath $Paths.LastMoveFile -Encoding UTF8
     }
     $outcome.Results = $results
     $outcome.MovePairs = @($movePairs)
     $outcome.Success = ($outcome.Failed -eq 0)
+    $outcome.RescanRecommended = $true
     Write-MizoLog -Text ('EXECUTE done=' + $outcome.Done + ' failed=' + $outcome.Failed) -LogFile $Paths.LogFile
     return $outcome
 }
@@ -1514,8 +2295,9 @@ function Invoke-MizoUndo {
     .SYNOPSIS
         Moves the last recorded move back to its original places.
     .PARAMETER Approval
-        Approval created from (Get-MizoUndoPlan).Actions. Verified against
-        the plan re-read from data\last-move.json; a changed file aborts.
+        Approval (Purpose 'undo') created from (Get-MizoUndoPlan).Actions.
+        Verified against the plan re-read from data\last-move.json - sizes
+        are re-measured there, so a changed file aborts. Single-use.
     .PARAMETER Paths
         Path set from Get-MizoPaths.
     .OUTPUTS
@@ -1536,16 +2318,18 @@ function Invoke-MizoUndo {
         $outcome.Error = 'مفيش عملية نقل سابقة أتراجع عنها.'
         return $outcome
     }
-    $check = Test-MizoApproval -Approval $Approval -Actions $plan.Actions
+    $check = Test-MizoApproval -Approval $Approval -Actions $plan.Actions -ExpectedPurpose 'undo'
     if (-not $check.Valid) {
         $outcome.Error = $check.Reason
         return $outcome
     }
+    Register-MizoApprovalConsumed -Approval $Approval
     $results = @()
     foreach ($action in $plan.Actions) {
         if (Test-Path -LiteralPath $action.Source) {
             $moved = Invoke-MizoMoveVerified -Source $action.Source `
-                -DestinationDir $action.Destination -LogFile $Paths.LogFile
+                -DestinationDir $action.Destination -ProgramDir $Paths.InstallRoot `
+                -LogFile $Paths.LogFile
             if ($moved.Success) { $outcome.Done++ } else { $outcome.Failed++ }
             $results += [PSCustomObject]@{
                 Type = 'undo'; Source = $action.Source; Destination = $moved.Destination
@@ -1569,6 +2353,57 @@ function Invoke-MizoUndo {
 # Updates: check -> approve -> download -> SHA256 -> backup -> swap -> rollback
 # ---------------------------------------------------------------------------
 
+function Set-MizoTls12 {
+    # The old program forced TLS 1.2 at startup (Windows PowerShell 5.1
+    # defaults can be older and GitHub requires TLS 1.2+). The core sets
+    # it additively before any update network call, never downgrading.
+    try {
+        [Net.ServicePointManager]::SecurityProtocol =
+            [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch { }
+}
+
+function Get-MizoCurrentVersion {
+    param($Paths, [string]$CurrentVersion)
+    if (-not [string]::IsNullOrWhiteSpace($CurrentVersion)) { return $CurrentVersion }
+    $versionFile = Join-Path $Paths.AppDir 'version.txt'
+    if (Test-Path -LiteralPath $versionFile) {
+        $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
+        if ($v) { return $v }
+    }
+    return ''
+}
+
+function New-MizoUpdateAction {
+    <#
+    .SYNOPSIS
+        Builds the one action an update approval binds to: package source,
+        destination AppDir, and a snapshot covering the new version, the
+        package SHA256 and a hash of the release notes the user was shown.
+        Changing version, hash or notes after approval invalidates it.
+    .PARAMETER Manifest
+        Manifest object (version, zipUrl, sha256, notes).
+    .PARAMETER Destination
+        AppDir the update would install into.
+    .PARAMETER LocalZipPath
+        Local package path instead of the manifest zipUrl (test scenario).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$Destination,
+        [string]$LocalZipPath
+    )
+    $source = [string](Get-MizoProp $Manifest 'zipUrl' '')
+    if (-not [string]::IsNullOrWhiteSpace($LocalZipPath)) { $source = $LocalZipPath }
+    $version = ([string](Get-MizoProp $Manifest 'version' '')).Trim()
+    $hash = ([string](Get-MizoProp $Manifest 'sha256' '')).Trim().ToLowerInvariant()
+    $notesHash = Get-MizoSha256OfText -Text ([string](Get-MizoProp $Manifest 'notes' ''))
+    $snapshot = 'update-v1;version=' + $version + ';sha256=' + $hash + ';notes-sha256=' + $notesHash
+    return (New-MizoAction -Type 'update' -Source $source -Destination $Destination `
+        -Size 0 -Snapshot $snapshot)
+}
+
 function Test-MizoUpdate {
     <#
     .SYNOPSIS
@@ -1580,8 +2415,9 @@ function Test-MizoUpdate {
     .PARAMETER Manifest
         Already-parsed manifest object instead of fetching one.
     .PARAMETER CurrentVersion
-        Defaults to app\version.txt, else '3.1.2'.
-    .PARAMETER Settings
+        Defaults to app\version.txt. When neither is available the check
+        reports it cannot tell the current version instead of assuming
+        one (the old program fell back to its built-in version string).
         Settings object for the declined-version check; loaded when omitted.
     .PARAMETER Paths
         Path set from Get-MizoPaths.
@@ -1595,7 +2431,11 @@ function Test-MizoUpdate {
         Safety: https-only for remote manifests; unparsable versions and
         fetch failures report UpdateAvailable=$false with a clear Reason.
         A version the user declined reports Declined=$true (the caller
-        decides whether a manual check overrides that, as v3.1.2 did).
+        decides whether a manual check overrides that, as the old program
+        did: automatic checks stay quiet, manual checks still offer it).
+        This function never writes declinedVersion: the caller records a
+        decline in settings; Invoke-MizoUpdateInstall clears it once an
+        update is approved, like the old program.
     #>
     [CmdletBinding()]
     param(
@@ -1609,18 +2449,15 @@ function Test-MizoUpdate {
     )
     if ($null -eq $Paths) { $Paths = Get-MizoPaths }
     if ($null -eq $Settings) { $Settings = Get-MizoSettings -SettingsFile $Paths.SettingsFile }
-    if ([string]::IsNullOrWhiteSpace($CurrentVersion)) {
-        $CurrentVersion = '3.1.2'
-        $versionFile = Join-Path $Paths.AppDir 'version.txt'
-        if (Test-Path -LiteralPath $versionFile) {
-            $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
-            if ($v) { $CurrentVersion = $v }
-        }
-    }
+    $CurrentVersion = Get-MizoCurrentVersion -Paths $Paths -CurrentVersion $CurrentVersion
     $result = [PSCustomObject]@{
         UpdateAvailable = $false; CurrentVersion = $CurrentVersion
         RemoteVersion = ''; Notes = ''; Manifest = $null
         Declined = $false; Reason = ''
+    }
+    if ([string]::IsNullOrWhiteSpace($CurrentVersion)) {
+        $result.Reason = 'معرفتش أعرف إصدار البرنامج الحالي (ملف version.txt مش موجود)، ففحص التحديث وقف.'
+        return $result
     }
     $manifest = $Manifest
     if ($null -eq $manifest -and -not [string]::IsNullOrWhiteSpace($ManifestPath)) {
@@ -1645,6 +2482,7 @@ function Test-MizoUpdate {
             return $result
         }
         try {
+            Set-MizoTls12
             $manifest = Invoke-RestMethod -Uri $ManifestUrl -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
         } catch {
             $result.Reason = 'معرفتش أوصل لملف التحديثات. اتأكد من النت وحاول تاني.'
@@ -1690,10 +2528,10 @@ function Invoke-MizoUpdateInstall {
     .PARAMETER Manifest
         Manifest object from Test-MizoUpdate (version, zipUrl, sha256, notes).
     .PARAMETER Approval
-        Approval for exactly one action:
-          New-MizoAction -Type update -Source <zipUrl or local zip path>
-                         -Destination <AppDir> -Size 0
-        No approval (or a mismatched one) = nothing is downloaded.
+        Approval (Purpose 'update', single-use) for exactly one action
+        from New-MizoUpdateAction, binding version + package SHA256 +
+        release-notes hash + source + AppDir. No approval (or a
+        mismatched one) = nothing is downloaded.
     .PARAMETER Paths
         Path set from Get-MizoPaths.
     .PARAMETER LocalZipPath
@@ -1705,7 +2543,8 @@ function Invoke-MizoUpdateInstall {
         script; do not launch it. For tests and for an Agent that wants to
         launch the swap itself after closing the UI.
     .PARAMETER CurrentVersion
-        Defaults to app\version.txt, else '3.1.2' (used in backup naming).
+        Defaults to app\version.txt (used in backup naming). Unknown
+        current version refuses before any download.
     .OUTPUTS
         PSCustomObject: Success, Stage (Refused|Download|Verify|Extract|
         Validate|Backup|Prepared|Launched), Error (Arabic), NewVersion,
@@ -1731,14 +2570,7 @@ function Invoke-MizoUpdateInstall {
         [string]$CurrentVersion
     )
     if ($null -eq $Paths) { $Paths = Get-MizoPaths }
-    if ([string]::IsNullOrWhiteSpace($CurrentVersion)) {
-        $CurrentVersion = '3.1.2'
-        $versionFile = Join-Path $Paths.AppDir 'version.txt'
-        if (Test-Path -LiteralPath $versionFile) {
-            $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
-            if ($v) { $CurrentVersion = $v }
-        }
-    }
+    $CurrentVersion = Get-MizoCurrentVersion -Paths $Paths -CurrentVersion $CurrentVersion
     $newVersion = [string](Get-MizoProp $Manifest 'version' '')
     $zipUrl = [string](Get-MizoProp $Manifest 'zipUrl' '')
     $expectedHash = ([string](Get-MizoProp $Manifest 'sha256' '')).Trim().ToLowerInvariant()
@@ -1746,11 +2578,14 @@ function Invoke-MizoUpdateInstall {
         Success = $false; Stage = 'Refused'; Error = ''; NewVersion = $newVersion
         ZipPath = $null; StagingDir = $null; BackupDir = $null; UpdaterPath = $null
     }
-    $approvalSource = $zipUrl
-    if (-not [string]::IsNullOrWhiteSpace($LocalZipPath)) { $approvalSource = $LocalZipPath }
-    $expectedAction = New-MizoAction -Type 'update' -Source $approvalSource `
-        -Destination $Paths.AppDir -Size 0
-    $check = Test-MizoApproval -Approval $Approval -Actions @($expectedAction)
+    if ([string]::IsNullOrWhiteSpace($CurrentVersion)) {
+        $result.Error = 'معرفتش أعرف إصدار البرنامج الحالي (ملف version.txt مش موجود)، فالتحديث وقف قبل أي تنزيل.'
+        Write-MizoLog -Text 'UPDATE refused: current version unknown' -LogFile $Paths.LogFile
+        return $result
+    }
+    $expectedAction = New-MizoUpdateAction -Manifest $Manifest `
+        -Destination $Paths.AppDir -LocalZipPath $LocalZipPath
+    $check = Test-MizoApproval -Approval $Approval -Actions @($expectedAction) -ExpectedPurpose 'update'
     if (-not $check.Valid) {
         $result.Error = 'مفيش موافقة مطابقة على التحديث ده، فمفيش حاجة اتنزلت. ' + $check.Reason
         Write-MizoLog -Text 'UPDATE refused: approval mismatch' -LogFile $Paths.LogFile
@@ -1766,6 +2601,16 @@ function Invoke-MizoUpdateInstall {
         Write-MizoLog -Text 'UPDATE refused: bad sha256 in manifest' -LogFile $Paths.LogFile
         return $result
     }
+    # Approved update starts: approval is single-use, and any earlier
+    # decline of this version is cleared (old program behaviour).
+    Register-MizoApprovalConsumed -Approval $Approval
+    try {
+        $settingsNow = Get-MizoSettings -SettingsFile $Paths.SettingsFile
+        if (-not [string]::IsNullOrWhiteSpace([string]$settingsNow.declinedVersion)) {
+            $settingsNow.declinedVersion = ''
+            Save-MizoSettings -Settings $settingsNow -SettingsFile $Paths.SettingsFile
+        }
+    } catch { }
     foreach ($d in @($Paths.DataDir, $Paths.AppBackupDir, $Paths.UpdatesDir)) {
         if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     }
@@ -1777,6 +2622,7 @@ function Invoke-MizoUpdateInstall {
         if (-not [string]::IsNullOrWhiteSpace($LocalZipPath)) {
             Copy-Item -LiteralPath $LocalZipPath -Destination $zipPath -Force -ErrorAction Stop
         } else {
+            Set-MizoTls12
             Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
         }
     } catch {
@@ -1826,12 +2672,17 @@ function Invoke-MizoUpdateInstall {
     $result.Stage = 'Backup'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $backupDir = Join-Path $Paths.AppBackupDir ('app-' + $CurrentVersion + '-' + $stamp)
+    if (-not (Test-Path -LiteralPath (Join-Path $Paths.AppDir 'mizo-organizer.ps1')) -or
+        -not (Test-Path -LiteralPath (Join-Path $Paths.AppDir 'version.txt'))) {
+        # No empty/fake backup: without a real current program to roll
+        # back to, the update refuses (the old program's backup copy
+        # failed in this situation and stopped the update too).
+        $result.Error = 'مجلد البرنامج الحالي ناقص أو فاضي، فمفيش نسخة احتياطية حقيقية أرجع لها. وقفت التحديث عشان سلامتك. كلم ميزو.'
+        Write-MizoLog -Text 'UPDATE refused: current app folder missing/incomplete, no real backup possible' -LogFile $Paths.LogFile
+        return $result
+    }
     try {
-        if (Test-Path -LiteralPath $Paths.AppDir) {
-            Copy-Item -LiteralPath $Paths.AppDir -Destination $backupDir -Recurse -Force -ErrorAction Stop
-        } else {
-            New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-        }
+        Copy-Item -LiteralPath $Paths.AppDir -Destination $backupDir -Recurse -Force -ErrorAction Stop
     } catch {
         $result.Error = 'معرفتش أعمل نسخة احتياطية من البرنامج الحالي، فوقف التحديث عشان سلامتك. كلم ميزو.'
         Write-MizoLog -Text ('UPDATE refused: backup failed: ' + $_.Exception.Message) -LogFile $Paths.LogFile
@@ -1942,16 +2793,19 @@ Export-ModuleMember -Function @(
     'Save-MizoSettings',
     'Get-MizoManifestUrl',
     'New-MizoAction',
+    'ConvertTo-MizoAction',
     'New-MizoApproval',
     'Test-MizoApproval',
     'Get-MizoDuplicates',
     'Get-MizoSteamGames',
     'Get-MizoPlayGamesInfo',
     'Invoke-MizoScan',
+    'Test-MizoCrossVolume',
     'Invoke-MizoMoveVerified',
     'Invoke-MizoExecute',
     'Get-MizoUndoPlan',
     'Invoke-MizoUndo',
     'Test-MizoUpdate',
+    'New-MizoUpdateAction',
     'Invoke-MizoUpdateInstall'
 )

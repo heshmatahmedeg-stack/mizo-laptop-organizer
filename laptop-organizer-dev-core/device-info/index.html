@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Laptop Info – مواصفات جهازي</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; margin: 0; padding: 20px;
+         background: Canvas; color: CanvasText; }
+  header { display: flex; align-items: center; gap: 14px; }
+  header img { width: 56px; height: 56px; }
+  h1 { font-size: 24px; margin: 0; }
+  .sub { opacity: .75; margin-top: 4px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+  button { font: inherit; padding: 10px 18px; border-radius: 10px; cursor: pointer;
+           border: 1px solid ButtonBorder; background: ButtonFace; color: ButtonText; }
+  button.primary { font-weight: 700; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { min-height: 1.4em; margin: 8px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+  section.card { border: 1px solid GrayText; border-radius: 14px; padding: 14px 16px; }
+  section.card h2 { font-size: 17px; margin: 0 0 10px; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
+  dt { opacity: .7; } dd { margin: 0; overflow-wrap: anywhere; }
+  ul { margin: 0; padding-inline-start: 20px; }
+  .evidence { opacity: .7; font-size: .9em; }
+  .note { opacity: .8; font-size: .92em; margin-top: 16px; line-height: 1.7; }
+  @media print { .actions, #status, .loadjson { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <img src="icon.svg" alt="">
+  <div>
+    <h1>My Laptop Info – مواصفات جهازي</h1>
+    <div class="sub">فحص تلقائي بقراءة ويندوز (WMI/CIM) — من غير إدخال موديل يدوياً، ومن غير إرسال أي حاجة للإنترنت.</div>
+  </div>
+</header>
+
+<div class="actions">
+  <button id="scanBtn" class="primary" type="button">افحص الجهاز الآن</button>
+  <button id="refreshBtn" type="button" disabled>حدّث المواصفات</button>
+  <button id="pdfBtn" type="button" disabled>صدّر تقرير PDF</button>
+  <label class="loadjson">أو اعرض تقرير JSON محفوظ:
+    <input id="jsonFile" type="file" accept="application/json,.json">
+  </label>
+</div>
+<div id="status" role="status"></div>
+<main id="report" class="grid" aria-live="polite"></main>
+<p class="note">
+  الأرقام التسلسلية والمعرفات الحساسة محجوبة افتراضياً ولا تظهر في التقرير العام.
+  ما تعذّر قراءته يظهر في قسم «ما تعذر قراءته» بدل التخمين.
+  هذه الواجهة تعمل داخل البرنامج عبر جسر <code>window.MizoDeviceInfo</code>
+  (<code>scan()</code> / <code>exportPdf()</code>) الذي يستدعي وحدة
+  <code>MizoDeviceInfo.psm1</code>؛ فتحها منفردة في متصفح لا يفحص الجهاز.
+</p>
+
+<script>
+"use strict";
+const statusEl = document.getElementById("status");
+const reportEl = document.getElementById("report");
+const scanBtn = document.getElementById("scanBtn");
+const refreshBtn = document.getElementById("refreshBtn");
+const pdfBtn = document.getElementById("pdfBtn");
+let current = null;
+
+function esc(v) {
+  if (v === null || v === undefined || v === "") return "غير متاح من القراءة";
+  return String(v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function card(title, rows) {
+  const dl = rows.map(r => "<dt>" + esc(r[0]) + "</dt><dd>" + esc(r[1]) + "</dd>").join("");
+  return '<section class="card"><h2>' + esc(title) + "</h2><dl>" + dl + "</dl></section>";
+}
+function listCard(title, items, render) {
+  const lis = (items || []).map(i => "<li>" + render(i) + "</li>").join("") || "<li>لا شيء من القراءات الحالية.</li>";
+  return '<section class="card"><h2>' + esc(title) + "</h2><ul>" + lis + "</ul></section>";
+}
+function finding(f) {
+  return esc(f.Text) + ' <span class="evidence">[الدليل: ' + esc(f.Evidence) + "]</span>";
+}
+function render(data) {
+  const info = data.Info || data.info || data;
+  const a = data.Analysis || data.analysis || {};
+  const parts = [];
+  parts.push(card("الجهاز", [
+    ["الشركة", info.System?.Manufacturer], ["الموديل", info.System?.Model],
+    ["النوع", info.System?.SystemType], ["تاريخ الفحص", info.CollectedAt]]));
+  parts.push(card("المعالج", info.Cpu ? [
+    ["المعالج", info.Cpu.Name], ["الأنوية", info.Cpu.Cores],
+    ["الخيوط", info.Cpu.LogicalProcessors],
+    ["أقصى تردد", info.Cpu.MaxClockMHz ? info.Cpu.MaxClockMHz + " ميجاهرتز" : null]]
+    : [["المعالج", null]]));
+  parts.push(listCard("كارت الشاشة", info.Gpu, g =>
+    esc(g.Name) + " — ذاكرة: " + esc(g.AdapterRamGB ? g.AdapterRamGB + " جيجا" : null) +
+    "، تعريف: " + esc(g.DriverVersion)));
+  parts.push(card("الرام", [
+    ["الإجمالي", info.Memory?.TotalGB ? info.Memory.TotalGB + " جيجا" : null],
+    ["الشرائح", info.Memory?.ModuleCount],
+    ["الفتحات", info.Memory?.TotalSlots]]));
+  parts.push(listCard("شرائح الرام", info.Memory?.Modules, m =>
+    esc(m.CapacityGB ? m.CapacityGB + " جيجا" : null) + " — سرعة: " +
+    esc(m.SpeedMHz ? m.SpeedMHz + " ميجاهرتز" : null) + "، مكان: " + esc(m.Slot)));
+  parts.push(listCard("التخزين", info.Disks, d =>
+    esc(d.Model) + " (" + esc(d.MediaType) + ") — " +
+    esc(d.SizeGB ? d.SizeGB + " جيجا" : null) + "، الحالة: " + esc(d.Health)));
+  parts.push(card("اللوحة الأم وBIOS", [
+    ["اللوحة", [info.Motherboard?.Manufacturer, info.Motherboard?.Product].filter(Boolean).join(" ")],
+    ["BIOS", [info.Bios?.Manufacturer, info.Bios?.Version].filter(Boolean).join(" ")]]));
+  parts.push(listCard("الشاشة", info.Display, d =>
+    "دقة " + esc(d.Resolution) + (d.RefreshRateHz ? "، معدل تحديث " + esc(d.RefreshRateHz) + " هرتز" : "")));
+  parts.push(card("البطارية", info.Battery?.Present ? [
+    ["الشحن الحالي", info.Battery.ChargePercent != null ? info.Battery.ChargePercent + "%" : null],
+    ["السعة التصميمية", info.Battery.DesignCapacityMWh ? info.Battery.DesignCapacityMWh + " مللي واط/ساعة" : null],
+    ["السعة الكاملة الحالية", info.Battery.FullChargeCapacityMWh ? info.Battery.FullChargeCapacityMWh + " مللي واط/ساعة" : null],
+    ["الصحة", info.Battery.HealthPercent != null ? info.Battery.HealthPercent + "%" : null]]
+    : [["البطارية", "لا توجد قراءة"]]));
+  parts.push(listCard("الشبكة والواي فاي", info.Network, n => esc(n.Kind) + ": " + esc(n.Name)));
+  parts.push(listCard("البلوتوث", info.Bluetooth, b => esc(b.Name) + " (" + esc(b.Status) + ")"));
+  parts.push(listCard("أجهزة USB المتصلة/الظاهرة", info.UsbDevices, u => esc(u.Name)));
+  parts.push(card("ويندوز والتحديثات والتعريفات", [
+    ["ويندوز", info.Windows?.Caption], ["الإصدار", info.Windows?.Version],
+    ["البناء", info.Windows?.BuildNumber],
+    ["آخر تحديث في القراءة", info.Windows?.LastUpdate?.Id],
+    ["أجهزة تعريفاتها فيها مشكلات", info.Drivers?.ProblemCount]]));
+  parts.push(listCard("نقاط قوة", a.Strengths, finding));
+  parts.push(listCard("نقاط ضعف", a.Weaknesses, finding));
+  parts.push(listCard("برامج وألعاب مناسبة (فئات)", a.SuitableFor, finding));
+  parts.push(listCard("ترقيات ممكنة", a.Upgrades, finding));
+  parts.push(listCard("توصيات أداء", a.Recommendations, finding));
+  if ((info.Unavailable || []).length) {
+    parts.push(listCard("ما تعذر قراءته (بدون تخمين)", info.Unavailable, u => esc(u)));
+  }
+  reportEl.innerHTML = parts.join("");
+  refreshBtn.disabled = false;
+  pdfBtn.disabled = false;
+}
+async function scan() {
+  if (!window.MizoDeviceInfo || typeof window.MizoDeviceInfo.scan !== "function") {
+    statusEl.textContent = "الفحص الفعلي بيتم جوه البرنامج على ويندوز عبر وحدة MizoDeviceInfo؛ الواجهة المنفردة دي للعرض بس. تقدر تعرض تقرير JSON محفوظ.";
+    return;
+  }
+  scanBtn.disabled = true; refreshBtn.disabled = true;
+  statusEl.textContent = "بفحص الجهاز (قراءة فقط)…";
+  try {
+    current = await window.MizoDeviceInfo.scan();
+    render(current);
+    statusEl.textContent = "خلص الفحص. مفيش حاجة اتبعتت للإنترنت، والمعرفات الحساسة محجوبة.";
+  } catch (e) {
+    statusEl.textContent = "الفحص فشل: " + (e && e.message ? e.message : e);
+  } finally {
+    scanBtn.disabled = false; refreshBtn.disabled = !current;
+  }
+}
+scanBtn.addEventListener("click", scan);
+refreshBtn.addEventListener("click", scan);
+pdfBtn.addEventListener("click", async () => {
+  if (window.MizoDeviceInfo && typeof window.MizoDeviceInfo.exportPdf === "function") {
+    statusEl.textContent = "بجهز PDF محلياً…";
+    try {
+      const r = await window.MizoDeviceInfo.exportPdf();
+      statusEl.textContent = r && r.Path ? "اتحفظ التقرير: " + r.Path : "اتجهز التقرير.";
+    } catch (e) {
+      statusEl.textContent = "تصدير PDF فشل: " + (e && e.message ? e.message : e);
+    }
+  } else {
+    // Local fallback: browser print-to-PDF, still no network involved.
+    window.print();
+  }
+});
+document.getElementById("jsonFile").addEventListener("change", async ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  try {
+    current = JSON.parse(await file.text());
+    render(current);
+    statusEl.textContent = "اتعرض التقرير المحفوظ: " + file.name;
+  } catch (e) {
+    statusEl.textContent = "ملف JSON مش سليم: " + e.message;
+  }
+});
+</script>
+</body>
+</html>

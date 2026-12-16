@@ -1,7 +1,7 @@
 # MizoOrganizer.Core — واجهة Windows Agent
 
 وحدة PowerShell مستقلة (`core/MizoOrganizer.Core.psm1`) فيها منطق «منظم اللاب»
-مستخرج من إصدار 3.1.2، من غير أي WinForms أو MessageBox أو اعتماد على عناصر
+مستخرج من مصدر 3.1.2 غير المنشور على جهاز أبو أحمد بعد (جهازه على المستقرة 3.1.1)، من غير أي WinForms أو MessageBox أو اعتماد على عناصر
 واجهة. كل دالة ترجع بيانات منظمة (`PSCustomObject`/قوائم)، والواجهة (الحالية
 أو Windows Agent مستقبلاً) هي اللي تعرض وتاخد قرار المستخدم.
 
@@ -23,16 +23,19 @@ Import-Module .\core\MizoOrganizer.Core.psm1 -Force
 ```powershell
 $scan    = Invoke-MizoScan
 $chosen  = $scan.Proposals | Where-Object CategoryKey -eq 'Safe'
-$actions = @($chosen | ForEach-Object {
-    New-MizoAction -Type $_.Action -Source $_.Path -Destination $_.Destination -Size $_.Size })
+$actions = @($chosen | ForEach-Object { ConvertTo-MizoAction -InputObject $_ })
 # اعرض $actions على المستخدم، وبعد موافقته على القائمة دي بالذات:
 $approval = New-MizoApproval -Actions $actions -Purpose 'execute'
 $result   = Invoke-MizoExecute -Actions $actions -Approval $approval
 ```
 
 تفريغ سلة المحذوفات (الحذف النهائي الوحيد) محتاج موافقة **منفصلة** إضافية
-مرتبطة بإجراء `recycle` لوحده (`-RecycleBinApproval`)، ولازم تكون كائن موافقة
-مختلف عن موافقة التنفيذ.
+مرتبطة بإجراء `recycle` لوحده (`-RecycleBinApproval` بغرض `recycle-bin`)
+وببصمة محتوى السلة وقت الفحص، ولازم تكون كائن موافقة مختلف عن موافقة
+التنفيذ. الموافقة لمرة واحدة وبانتهاء افتراضي 15 دقيقة، وقبل أي تنفيذ
+تُعاد قياس الحالة الفعلية (وجود/حجم/توقيت كل ملف، ومحتوى السلة) وأي
+اختلاف عن المعروض يرفض الخطة كلها. مؤقت/كاش قائمة ملفات صريحة من وقت
+الفحص، لا إعادة تعداد عند التنفيذ.
 
 ## الدوال
 
@@ -40,7 +43,7 @@ $result   = Invoke-MizoExecute -Actions $actions -Approval $approval
 
 | الدالة | المدخلات | المخرجات | أمان |
 |---|---|---|---|
-| `Get-MizoPaths` | `-InstallRoot` (اختياري، الافتراضي `%LOCALAPPDATA%\MizoOrganizer`) | `InstallRoot, AppDir, DataDir, AppBackupDir, UpdatesDir, LogFile, SettingsFile, LastMoveFile, BackupRoot` | حساب مسارات فقط، لا ينشئ شيئاً. فصل `app/data/backup` كما في 3.1.2 |
+| `Get-MizoPaths` | `-InstallRoot` أو `-AppDir` (الاشتقاق كالقديم: أب مجلد `app`؛ الافتراضي `%LOCALAPPDATA%\MizoOrganizer`) | `InstallRoot, AppDir, DataDir, AppBackupDir, UpdatesDir, LogFile, SettingsFile, LastMoveFile, BackupRoot` | حساب مسارات فقط، لا ينشئ شيئاً. فصل `app/data/backup` كما في مصدر 3.1.2، ولا ينشئ مجلدات |
 | `Get-MizoSettings` | `-SettingsFile` اختياري | كائن الإعدادات بنفس حقول 3.1.2 (`updateManifestUrl, checkOnStartup, declinedVersion, lastUpdateCheck`) | قراءة فقط؛ ملف تالف/مفقود = قيم افتراضية |
 | `Save-MizoSettings` | `-Settings`, `-SettingsFile` اختياري | لا شيء | يكتب `data\settings.json` فقط، بنفس صيغة JSON |
 | `Get-MizoManifestUrl` | `-Settings`, `-AppDir` اختياريان | رابط manifest أو `''` | إعداد المستخدم أولاً ثم `app\config.json`، كما في 3.1.2 |
@@ -52,15 +55,15 @@ $result   = Invoke-MizoExecute -Actions $actions -Approval $approval
 |---|---|---|---|
 | `Format-MizoSize` | `-Bytes` | نص عربي (`1.50 جيجا`...) | نفس عتبات ودقة 3.1.2 بالضبط |
 | `Get-MizoFolderSize` | `-Path` | `[long]` بايت | قراءة فقط؛ مجلد مفقود = 0 |
-| `Test-MizoProtectedPath` | `-Path` | `[bool]` | حارس Windows/Program Files/ProgramData/System Volume Information/$Recycle.Bin وجذور الأقراص، بما فيها المسار نفسه في آخر السلسلة |
+| `Test-MizoProtectedPath` | `-Path` | `[bool]` | تطبيع كامل أولاً (نسبي، `C:Windows`، `%SystemRoot%`، 8.3، نقاط أخيرة، junction/symlink) ثم حارس Windows/Program Files/ProgramData/System Volume Information/$Recycle.Bin والجذور؛ الغامض محمي |
 | `Get-MizoDriveInfo` | `-Letters` (الافتراضي `C,D`) | قائمة `{Letter, Exists, Free, Used, Total, PercentFree, FreeFormatted, TotalFormatted}` | قراءة فقط |
 
 ### موافقة مرتبطة
 
 | الدالة | المدخلات | المخرجات | أمان |
 |---|---|---|---|
-| `New-MizoAction` | `-Type` (`temp/cache/recycle/backup/moveD/move/undo/update`)، `-Source`، `-Destination` (مجلد الوجهة)، `-Size` | `{Type, Source, Destination, Size}` | الوجهة لازم تتثبت قبل الموافقة لأنها جزء من البصمة |
-| `New-MizoApproval` | `-Actions`، `-Purpose`، `-ExpiresInMinutes` اختياري (0 = بلا انتهاء) | `{Id, Purpose, Fingerprint, ActionCount, Actions, IssuedAt, ExpiresAt}` | بصمة SHA256 للقائمة المرتبة؛ تُنشأ فقط بعد عرض القائمة نفسها على المستخدم |
+| `New-MizoAction` / `ConvertTo-MizoAction` | `-Type`، `-Source`، `-Destination`، `-Size`، `-Files` (قائمة صريحة لمؤقت/كاش)، `-Snapshot` (بصمة سلة/تحديث) | `{Type, Source, Destination, Size, Files, Snapshot}` | حوّل الاقتراحات بـ `ConvertTo-MizoAction` حتى لا تضيع القوائم/البصمة |
+| `New-MizoApproval` | `-Actions`، `-Purpose` (`execute/recycle-bin/undo/update`)، `-ExpiresInMinutes` (افتراضي 15، حد أقصى 60) | `{Id, Purpose, Fingerprint, ActionCount, Actions, IssuedAt, ExpiresAt}` | البصمة تشمل كل الحقول؛ لمرة واحدة؛ تُنشأ فقط بعد عرض القائمة نفسها |
 | `Test-MizoApproval` | `-Approval`, `-Actions` | `{Valid, Reason, ApprovalId, ExpectedFingerprint, ActualFingerprint}` | يتحقق أيضاً من عدم تعديل الموافقة نفسها ومن انتهائها |
 
 ### فحص ومكررات وألعاب (قراءة فقط)
@@ -68,25 +71,26 @@ $result   = Invoke-MizoExecute -Actions $actions -Approval $approval
 | الدالة | المدخلات | المخرجات | أمان |
 |---|---|---|---|
 | `Invoke-MizoScan` | `-UserProfile/-LocalAppData/-AppData/-TempPath/-BackupRoot/-BackupStamp/-MoveTargetRoot` اختياريات، `-IncludeDeepScan`، `-SkipGames` | `{Drives, UserFolders, LargestFiles, Proposals, Totals{Safe,Review,Move}, ReportLines, SteamGamesOnC, PlayGames, IsAdmin, DeepAreas, SystemFiles, Programs, BiggestFiles, BackupDir}` | قراءة فقط، لا مسح ولا نقل ولا رفع صلاحيات. الاقتراح `{Category, CategoryKey(Safe/Review/Move), Title, Size, Action, Path, Extra, Destination}` بنفس تصنيفات وعتبات 3.1.2 |
-| `Get-MizoDuplicates` | `-Paths` أو `-Files`، `-MinSizeBytes` (الافتراضي 1MB) | مجموعات `{Name, Size, Hash, Keep, Duplicates, WastedBytes}` | تجميع بالاسم والحجم أولاً ثم SHA256 للمرشحين فقط؛ `Keep` أول نسخة (مرتبة) مقترح إبقاؤها |
+| `Get-MizoDuplicates` | `-Paths` أو `-Files`، `-MinSizeBytes` (الافتراضي 1MB) | مجموعات `{Name, Size, Hash, Keep, Duplicates, WastedBytes}` | تجميع بالاسم والحجم أولاً ثم SHA256 للمرشحين فقط؛ `Keep` بأولوية `-KeepPriorityPaths` (مجلدات المستخدم بترتيب القديم)؛ نفس الملف الفيزيائي (تداخل/hardlink) نسخة واحدة |
 | `Get-MizoSteamGames` | `-SteamPath` اختياري | قائمة `{Name, AppId, Size, Library, GamePath, Drive}` | قراءة فقط؛ لا يكتب `libraryfolders.vdf` ولا يعدل appmanifest؛ نقل اللعبة بيد Steam نفسه |
-| `Get-MizoPlayGamesInfo` | `-LocalAppData/-UserProfile` اختياريان | `{Size, Paths}` أو `$null` | قراءة فقط بالحجم الفعلي؛ البيانات دي لا تُنقل يدوياً أبداً |
+| `Get-MizoPlayGamesInfo` | `-LocalAppData/-UserProfile/-ProgramFiles` اختياريات (تمريرها يمنع قراءة بيئة الجهاز) | `{Size, Paths}` أو `$null` | قراءة فقط بالحجم الفعلي؛ البيانات دي لا تُنقل يدوياً أبداً |
 
 ### تنفيذ ونقل وتراجع
 
 | الدالة | المدخلات | المخرجات | أمان |
 |---|---|---|---|
-| `Invoke-MizoMoveVerified` | `-Source`, `-DestinationDir`، `-ForceCrossDrive`، `-HashProvider` (للاختبار) | `{Success, Method(SameDrive/CrossDriveVerified/Refused/Failed), Source, Destination, Hash, SourceRecycled, Error}` | داخل نفس القرص إعادة تسمية مباشرة. بين الأقراص: نسخ ثم SHA256 للمصدر والنسخة لكل ملف، ولا يُرسل الأصل لسلة المحذوفات إلا بعد المطابقة الكاملة؛ عند الاختلاف يبقى الأصل ويُبلّغ. لا حذف نهائي أبداً، ولا كتابة فوق ملف موجود (`name (1).ext`) |
-| `Invoke-MizoExecute` | `-Actions`, `-Approval`، `-RecycleBinApproval` (لازم لو فيه `recycle`)، `-Paths` اختياري | `{Success, Error, Done, Failed, Results[], MovePairs[], LastMoveFile}` | تحقق البصمة قبل أي تنفيذ؛ `temp/cache` لسلة المحذوفات فقط؛ مسارات محمية مرفوضة؛ النقل الناجح يُحفظ في `data\last-move.json` بنفس صيغة `{From,To}`؛ كل خطوة في السجل |
+| `Invoke-MizoMoveVerified` | `-Source`, `-DestinationDir`، `-ForceCrossDrive`، `-HashProvider` (للاختبار) | `{Success, Method(SameDrive/CrossDriveVerified/Refused/Failed), Source, Destination, Hash, SourceRecycled, Error}` | حرس وجهة (لا محمي/داخل المصدر/داخل مجلد البرنامج). داخل نفس وحدة التخزين الفعلية إعادة تسمية؛ العبور (GUID مختلف/mount/junction/SUBST/UNC): نسخ ثم SHA256 للمصدر والنسخة لكل ملف، ولا يُرسل الأصل لسلة المحذوفات إلا بعد المطابقة الكاملة؛ عند الاختلاف يبقى الأصل ويُبلّغ. لا حذف نهائي أبداً، ولا كتابة فوق ملف موجود (`name (1).ext`) |
+| `Invoke-MizoExecute` | `-Actions`, `-Approval` (غرض `execute`)، `-RecycleBinApproval` (غرض `recycle-bin`، لازم لو فيه `recycle`)، `-Paths` | `{Success, Error, Done, Failed, Results[], MovePairs[], LastMoveFile, RescanRecommended}` | إعادة قياس الحالة الفعلية قبل أي تنفيذ ورفض الكل عند الاختلاف؛ استهلاك الموافقة؛ `temp/cache` القائمة المعتمدة فقط للسلة؛ `last-move` للناجح كلياً فقط |
 | `Get-MizoUndoPlan` | `-Paths` اختياري | `{HasPlan, Pairs, Actions}` | قراءة فقط؛ اعرض `Actions` وخد موافقة عليها |
-| `Invoke-MizoUndo` | `-Approval` (على خطة التراجع)، `-Paths` اختياري | `{Success, Error, Done, Failed, Results[]}` | يعيد قراءة `last-move.json` ويتحقق من البصمة؛ نقل متحقق بنفس القواعد |
+| `Invoke-MizoUndo` | `-Approval` (غرض `undo`، على خطة التراجع)، `-Paths` اختياري | `{Success, Error, Done, Failed, Results[]}` | يعيد قراءة `last-move.json` ويتحقق من البصمة؛ نقل متحقق بنفس القواعد |
 
 ### تحديث (لا تحديث صامت أبداً)
 
 | الدالة | المدخلات | المخرجات | أمان |
 |---|---|---|---|
 | `Test-MizoUpdate` | `-ManifestUrl` أو `-ManifestPath` أو `-Manifest`، `-CurrentVersion`، `-Settings/-Paths`، `-RecordCheck` | `{UpdateAvailable, CurrentVersion, RemoteVersion, Notes, Manifest, Declined, Reason}` | فحص فقط، لا تثبيت؛ https فقط للروابط؛ بلا كتابة إعدادات إلا بـ `-RecordCheck` |
-| `Invoke-MizoUpdateInstall` | `-Manifest`, `-Approval` (إجراء `update` واحد: المصدر رابط/مسار الحزمة، الوجهة `AppDir`، الحجم 0)، `-Paths`، `-LocalZipPath` (اختبار)، `-PrepareOnly` | `{Success, Stage, Error, NewVersion, ZipPath, StagingDir, BackupDir, UpdaterPath}` | موافقة مرتبطة أولاً، تنزيل https فقط، بصمة SHA256 للحزمة **قبل** الفك (عدم المطابقة = رفض وإرسال الحزمة للسلة)، تحقق من ملفات الحزمة وإصدارها، نسخة احتياطية من `app\` قبل أي تبديل، `data\` لا يُلمس، مثبّت منفصل يبدّل `app\` فقط ويتحقق ويتراجع عند الفشل ثم يعيد الفتح |
+| `New-MizoUpdateAction` | `-Manifest`, `-Destination`, `-LocalZipPath` اختياري | إجراء تحديث واحد يربط الإصدار وبصمة الحزمة وبصمة الملاحظات | ابنِ موافقة التحديث منه دائماً |
+| `Invoke-MizoUpdateInstall` | `-Manifest`, `-Approval` (غرض `update` على إجراء `New-MizoUpdateAction`)، `-Paths`، `-LocalZipPath` (اختبار)، `-PrepareOnly` | `{Success, Stage, Error, NewVersion, ZipPath, StagingDir, BackupDir, UpdaterPath}` | موافقة مرتبطة أولاً، تنزيل https فقط، بصمة SHA256 للحزمة **قبل** الفك (عدم المطابقة = رفض وإرسال الحزمة للسلة)، تحقق من ملفات الحزمة وإصدارها، نسخة احتياطية من `app\` قبل أي تبديل، `data\` لا يُلمس، مثبّت منفصل يبدّل `app\` فقط ويتحقق ويتراجع عند الفشل ثم يعيد الفتح |
 
 مثال تحديث:
 
@@ -95,8 +99,7 @@ $check = Test-MizoUpdate
 if ($check.UpdateAvailable) {
     # اعرض $check.Notes على المستخدم، وبعد موافقته:
     $paths  = Get-MizoPaths
-    $action = New-MizoAction -Type update -Source $check.Manifest.zipUrl `
-                             -Destination $paths.AppDir -Size 0
+    $action = New-MizoUpdateAction -Manifest $check.Manifest -Destination $paths.AppDir
     $approval = New-MizoApproval -Actions @($action) -Purpose 'update'
     Invoke-MizoUpdateInstall -Manifest $check.Manifest -Approval $approval -Paths $paths
 }
@@ -107,6 +110,8 @@ if ($check.UpdateAvailable) {
 - لا تستدعِ دوال التنفيذ بموافقة أُنشئت من قائمة مختلفة عن المعروضة، ولا
   تعدّل القائمة بين العرض والتنفيذ — البصمة هترفض، وده مقصود.
 - `Error`/`Reason` نصوص عربية جاهزة للعرض على المستخدم كما هي.
-- على غير ويندوز: سلة المحذوفات والريجستري وCOM غير متاحة، والدوال تبلّغ
-  بالفشل بدل أي حذف بديل. مفيش مسار حذف نهائي احتياطي في الوحدة.
+- الهدف ويندوز 11 (PowerShell 5.1 و7 على ويندوز)؛ لا ادعاء عمل على
+  لينكس/ماك، واختبارات Pester لم تُشغَّل في بيئة التطوير لعدم توفر pwsh.
+  سلة المحذوفات والريجستري وCOM مرافقة بفحص ويندوز وتبلّغ بالفشل بدل
+  أي حذف بديل.
 - كل دالة موثقة بتعليق مساعدة PowerShell كامل: `Get-Help Invoke-MizoScan -Full`.
