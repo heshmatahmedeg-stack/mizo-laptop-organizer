@@ -15,7 +15,8 @@ if (-not $HiddenLaunch -and $env:MIZO_NO_HIDDEN_RELAUNCH -ne '1') {
         }
     } catch { }
 }
-# Mizo Laptop Organizer v3.2 - modern interface plus tools library (Plugins platform:
+# Mizo Laptop Organizer v3.3 - professional RTL platform interface (sidebar sections:
+# organizer, tools library, device info, app store coming soon) plus tools library (Plugins platform:
 # app\core logic module, app\plugins host, 'مواصفات جهازي' first official plugin).
 # Same safe organizer behaviour, settings and data as 3.1.2; updates only with user approval.
 # Safe scan first: nothing deleted or moved without user choice and confirmation.
@@ -53,7 +54,7 @@ $script:SettingsFile = Join-Path $script:DataDir 'settings.json'
 $script:BackupRoot = Join-Path $env:USERPROFILE 'Mizo-Organizer-Backup'
 $script:Proposals = New-Object System.Collections.ArrayList
 
-$script:Version = '3.2.0'
+$script:Version = '3.3.0'
 $versionFile = Join-Path $script:AppDir 'version.txt'
 if (Test-Path -LiteralPath $versionFile) {
     $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
@@ -200,8 +201,8 @@ $script:CardPaint = {
     $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $rect = New-Object System.Drawing.Rectangle(0, 0, ($sender.Width - 1), ($sender.Height - 1))
     $path = New-RoundedPath $rect 14
-    $fill = New-Object System.Drawing.SolidBrush (Get-Color '#FFFFFF')
-    $pen = New-Object System.Drawing.Pen (Get-Color '#E2E8F0'), 1
+    $fill = New-Object System.Drawing.SolidBrush (Get-Color '#1C1F24')
+    $pen = New-Object System.Drawing.Pen (Get-Color '#2A2E35'), 1
     $e.Graphics.FillPath($fill, $path)
     $e.Graphics.DrawPath($pen, $path)
     $fill.Dispose(); $pen.Dispose(); $path.Dispose()
@@ -219,7 +220,7 @@ $script:BarPaint = {
     $radius = [math]::Min(6, [int]($h / 2))
     $trackRect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
     $trackPath = New-RoundedPath $trackRect $radius
-    $trackBrush = New-Object System.Drawing.SolidBrush (Get-Color '#E2E8F0')
+    $trackBrush = New-Object System.Drawing.SolidBrush (Get-Color '#2A2E35')
     $e.Graphics.FillPath($trackBrush, $trackPath)
     $trackBrush.Dispose(); $trackPath.Dispose()
     $fillWidth = [int][math]::Round($w * $pct / 100)
@@ -235,18 +236,27 @@ $script:BarPaint = {
     }
 }
 
+# Fluent RTL dark identity (Gemini design, adapted to WinForms): prefer Cairo /
+# IBM Plex Sans Arabic when installed, else Segoe UI. No font is downloaded.
+$script:UiFont = 'Segoe UI'
+try {
+    $installedFonts = (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }
+    foreach ($candidate in @('Cairo', 'IBM Plex Sans Arabic')) {
+        if ($installedFonts -contains $candidate) { $script:UiFont = $candidate; break }
+    }
+} catch { }
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'ميزو - منظم اللاب وتوفير المساحة - إصدار ' + $script:Version
 $form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
 $form.AutoScaleMode = 'Dpi'
-$form.ClientSize = New-Object System.Drawing.Size(980, 708)
+$form.ClientSize = New-Object System.Drawing.Size(1184, 760)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
 $form.RightToLeft = 'Yes'
 $form.RightToLeftLayout = $false
-$form.BackColor = Get-Color '#F8FAFC'
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$form.BackColor = Get-Color '#121417'
+$form.Font = New-Object System.Drawing.Font($script:UiFont, 11)
 $iconFile = Join-Path $script:AppDir 'mizo.ico'
 if (Test-Path -LiteralPath $iconFile) {
     try { $form.Icon = New-Object System.Drawing.Icon($iconFile) } catch { }
@@ -256,15 +266,20 @@ $toolTip = New-Object System.Windows.Forms.ToolTip
 # Header band (navy), title on the right (RTL start), version pill on the left.
 $header = New-Object System.Windows.Forms.Panel
 $header.Location = New-Object System.Drawing.Point(0, 0)
-$header.Size = New-Object System.Drawing.Size(980, 60)
-$header.BackColor = Get-Color '#0F172A'
+$header.Size = New-Object System.Drawing.Size(1184, 76)
+$header.BackColor = Get-Color '#121417'
 $form.Controls.Add($header)
+$accentStrip = New-Object System.Windows.Forms.Panel
+$accentStrip.Location = New-Object System.Drawing.Point(0, 76)
+$accentStrip.Size = New-Object System.Drawing.Size(1184, 4)
+$accentStrip.BackColor = Get-Color '#06B6D4'
+$form.Controls.Add($accentStrip)
 
 if (Test-Path -LiteralPath $iconFile) {
     try {
         $headerIcon = New-Object System.Windows.Forms.PictureBox
-        $headerIcon.Location = New-Object System.Drawing.Point(916, 10)
-        $headerIcon.Size = New-Object System.Drawing.Size(40, 40)
+        $headerIcon.Location = New-Object System.Drawing.Point(1120, 14)
+        $headerIcon.Size = New-Object System.Drawing.Size(48, 48)
         $headerIcon.SizeMode = 'StretchImage'
         $headerIcon.Image = (New-Object System.Drawing.Icon($iconFile, 48, 48)).ToBitmap()
         $header.Controls.Add($headerIcon)
@@ -273,32 +288,32 @@ if (Test-Path -LiteralPath $iconFile) {
 
 $title = New-Object System.Windows.Forms.Label
 $title.Text = 'منظم اللاب'
-$title.Location = New-Object System.Drawing.Point(240, 2)
-$title.Size = New-Object System.Drawing.Size(652, 32)
+$title.Location = New-Object System.Drawing.Point(240, 4)
+$title.Size = New-Object System.Drawing.Size(864, 36)
 $title.TextAlign = 'MiddleRight'
 $title.ForeColor = Get-Color '#FFFFFF'
-$title.BackColor = Get-Color '#0F172A'
-$title.Font = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold)
+$title.BackColor = Get-Color '#121417'
+$title.Font = New-Object System.Drawing.Font($script:UiFont, 19, [System.Drawing.FontStyle]::Bold)
 $header.Controls.Add($title)
 
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = 'افحص الأول، واختار بنفسك. مفيش مسح ولا نقل من غير تأكيدك.'
-$subtitle.Location = New-Object System.Drawing.Point(240, 34)
-$subtitle.Size = New-Object System.Drawing.Size(652, 22)
+$subtitle.Text = 'منصة أدواتك الذكية، افحص الأول واختار بنفسك. مفيش مسح ولا نقل من غير تأكيدك.'
+$subtitle.Location = New-Object System.Drawing.Point(240, 44)
+$subtitle.Size = New-Object System.Drawing.Size(864, 24)
 $subtitle.TextAlign = 'MiddleRight'
 $subtitle.ForeColor = Get-Color '#CBD5E1'
-$subtitle.BackColor = Get-Color '#0F172A'
-$subtitle.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$subtitle.BackColor = Get-Color '#121417'
+$subtitle.Font = New-Object System.Drawing.Font($script:UiFont, 11)
 $header.Controls.Add($subtitle)
 
 $versionPill = New-Object System.Windows.Forms.Label
 $versionPill.Text = 'إصدار ' + $script:Version
-$versionPill.Location = New-Object System.Drawing.Point(20, 13)
-$versionPill.Size = New-Object System.Drawing.Size(128, 34)
+$versionPill.Location = New-Object System.Drawing.Point(20, 20)
+$versionPill.Size = New-Object System.Drawing.Size(140, 36)
 $versionPill.TextAlign = 'MiddleCenter'
 $versionPill.ForeColor = Get-Color '#FFFFFF'
 $versionPill.BackColor = Get-Color '#2563EB'
-$versionPill.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+$versionPill.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
 Register-Rounded $versionPill 17
 $header.Controls.Add($versionPill)
 
@@ -306,59 +321,59 @@ $header.Controls.Add($versionPill)
 $script:DriveCards = @{}
 function New-DriveCard([string]$Letter, [string]$Subtitle, [int]$X) {
     $card = New-Object System.Windows.Forms.Panel
-    $card.Location = New-Object System.Drawing.Point($X, 66)
-    $card.Size = New-Object System.Drawing.Size(452, 90)
-    $card.BackColor = Get-Color '#F8FAFC'
+    $card.Location = New-Object System.Drawing.Point($X, 96)
+    $card.Size = New-Object System.Drawing.Size(436, 100)
+    $card.BackColor = Get-Color '#121417'
     $card.Add_Paint($script:CardPaint)
     $form.Controls.Add($card)
 
     $badge = New-Object System.Windows.Forms.Label
     $badge.Text = $Letter
-    $badge.Location = New-Object System.Drawing.Point(398, 8)
+    $badge.Location = New-Object System.Drawing.Point(382, 12)
     $badge.Size = New-Object System.Drawing.Size(38, 38)
     $badge.TextAlign = 'MiddleCenter'
     $badge.ForeColor = Get-Color '#FFFFFF'
     $badge.BackColor = Get-Color '#2563EB'
-    $badge.Font = New-Object System.Drawing.Font('Segoe UI', 18, [System.Drawing.FontStyle]::Bold)
+    $badge.Font = New-Object System.Drawing.Font($script:UiFont, 18, [System.Drawing.FontStyle]::Bold)
     Register-Rounded $badge 10
     $card.Controls.Add($badge)
 
     $name = New-Object System.Windows.Forms.Label
     $name.Text = 'قرص ' + $Letter + ' - ' + $Subtitle
-    $name.Location = New-Object System.Drawing.Point(164, 10)
-    $name.Size = New-Object System.Drawing.Size(216, 32)
+    $name.Location = New-Object System.Drawing.Point(148, 14)
+    $name.Size = New-Object System.Drawing.Size(220, 32)
     $name.TextAlign = 'MiddleRight'
-    $name.ForeColor = Get-Color '#0F172A'
-    $name.BackColor = Get-Color '#FFFFFF'
-    $name.Font = New-Object System.Drawing.Font('Segoe UI', 13.5, [System.Drawing.FontStyle]::Bold)
+    $name.ForeColor = Get-Color '#F9FAFB'
+    $name.BackColor = Get-Color '#1C1F24'
+    $name.Font = New-Object System.Drawing.Font($script:UiFont, 13.5, [System.Drawing.FontStyle]::Bold)
     $card.Controls.Add($name)
 
     $percent = New-Object System.Windows.Forms.Label
     $percent.Text = ''
-    $percent.Location = New-Object System.Drawing.Point(16, 10)
+    $percent.Location = New-Object System.Drawing.Point(16, 14)
     $percent.Size = New-Object System.Drawing.Size(140, 32)
     $percent.TextAlign = 'MiddleLeft'
     $percent.ForeColor = Get-Color '#059669'
-    $percent.BackColor = Get-Color '#FFFFFF'
-    $percent.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+    $percent.BackColor = Get-Color '#1C1F24'
+    $percent.Font = New-Object System.Drawing.Font($script:UiFont, 15, [System.Drawing.FontStyle]::Bold)
     $card.Controls.Add($percent)
 
     $bar = New-Object System.Windows.Forms.Panel
-    $bar.Location = New-Object System.Drawing.Point(20, 50)
-    $bar.Size = New-Object System.Drawing.Size(412, 12)
-    $bar.BackColor = Get-Color '#FFFFFF'
-    $bar.Tag = @{ Percent = 0; Color = '#059669' }
+    $bar.Location = New-Object System.Drawing.Point(20, 60)
+    $bar.Size = New-Object System.Drawing.Size(396, 12)
+    $bar.BackColor = Get-Color '#1C1F24'
+    $bar.Tag = @{ Percent = 0; Color = '#10B981' }
     $bar.Add_Paint($script:BarPaint)
     $card.Controls.Add($bar)
 
     $detail = New-Object System.Windows.Forms.Label
     $detail.Text = ''
-    $detail.Location = New-Object System.Drawing.Point(20, 64)
-    $detail.Size = New-Object System.Drawing.Size(412, 22)
+    $detail.Location = New-Object System.Drawing.Point(20, 78)
+    $detail.Size = New-Object System.Drawing.Size(396, 22)
     $detail.TextAlign = 'MiddleRight'
-    $detail.ForeColor = Get-Color '#475569'
-    $detail.BackColor = Get-Color '#FFFFFF'
-    $detail.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $detail.ForeColor = Get-Color '#9CA3AF'
+    $detail.BackColor = Get-Color '#1C1F24'
+    $detail.Font = New-Object System.Drawing.Font($script:UiFont, 11)
     $card.Controls.Add($detail)
 
     $script:DriveCards[$Letter] = @{ Percent = $percent; Bar = $bar; Detail = $detail }
@@ -383,9 +398,9 @@ function Update-DriveCards {
         $total = $free + $used
         $pct = 0
         if ($total -gt 0) { $pct = [math]::Round($used * 100 / $total) }
-        $color = '#059669'
-        if ($pct -gt 85) { $color = '#DC2626' }
-        elseif ($pct -ge 75) { $color = '#D97706' }
+        $color = '#10B981'
+        if ($pct -gt 85) { $color = '#EF4444' }
+        elseif ($pct -ge 75) { $color = '#F59E0B' }
         $refs.Percent.Text = 'ممتلئ ' + ([string]$pct) + '%'
         $refs.Percent.ForeColor = Get-Color $color
         $refs.Detail.Text = 'الفاضي: ' + ('{0:N1}' -f ($free / 1GB)) + ' جيجا من أصل ' + ('{0:N1}' -f ($total / 1GB)) + ' جيجا'
@@ -396,35 +411,35 @@ function Update-DriveCards {
 
 # Action buttons, right to left: scan first and widest, one color per action.
 $buttons = @(
-    @{ Key = 'scan';     Text = 'افحص الجهاز';          X = 828; W = 132; Back = '#2563EB'; Hover = '#1D4ED8'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيشوف المساحة والملفات الكبيرة بس، مش بيمسح ولا بينقل أي حاجة.' },
-    @{ Key = 'clean';    Text = 'وفّر مساحة';           X = 704; W = 116; Back = '#0F766E'; Hover = '#115E59'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على المؤقتات والكاش وسلة المحذوفات، وانت تراجع وتأكد قبل أي مسح.' },
-    @{ Key = 'move';     Text = 'انقل الكبير لـ D';     X = 564; W = 132; Back = '#C2410C'; Hover = '#9A3412'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على الملفات الكبيرة اللي على C عشان تتنقل لـ D بأمان، وتقدر تتراجع.' },
-    @{ Key = 'games';    Text = 'انقل الألعاب لـ D';    X = 424; W = 132; Back = '#7C3AED'; Hover = '#6D28D9'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيشوف ألعاب Steam الكبيرة اللي على C ويمشي معاك لنقلها لـ D بالطريقة الرسمية من Steam نفسه، وبيوضح حل Google Play Games الآمن.' },
-    @{ Key = 'organize'; Text = 'نظّم التنزيلات';       X = 290; W = 126; Back = '#4F46E5'; Hover = '#4338CA'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على التنزيلات القديمة والمكررة، وبتتنقل لمجلد احتياطي مش بتتمسح.' },
-    @{ Key = 'undo';     Text = 'تراجع عن آخر نقل';     X = 140; W = 142; Back = '#64748B'; Hover = '#475569'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيرجع ملفات آخر عملية نقل لمكانها الأصلي.' },
-    @{ Key = 'update';   Text = 'في تحديث؟';            X = 20;  W = 112; Back = '#FFFFFF'; Hover = '#EFF6FF'; Fore = '#0F172A'; Bold = $true; Tip = 'بيدور على نسخة جديدة، ولو فيه هيعرضها عليك الأول ومش هيتثبت حاجة من غير موافقتك.' }
+    @{ Key = 'scan';     Text = 'افحص الجهاز';          X = 812; W = 132; Back = '#2563EB'; Hover = '#1D4ED8'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيشوف المساحة والملفات الكبيرة بس، مش بيمسح ولا بينقل أي حاجة.' },
+    @{ Key = 'clean';    Text = 'وفّر مساحة';           X = 692; W = 112; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيعلّم على المؤقتات والكاش وسلة المحذوفات، وانت تراجع وتأكد قبل أي مسح.' },
+    @{ Key = 'move';     Text = 'انقل الكبير لـ D';     X = 556; W = 128; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيعلّم على الملفات الكبيرة اللي على C عشان تتنقل لـ D بأمان، وتقدر تتراجع.' },
+    @{ Key = 'games';    Text = 'انقل الألعاب لـ D';    X = 420; W = 128; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيشوف ألعاب Steam الكبيرة اللي على C ويمشي معاك لنقلها لـ D بالطريقة الرسمية من Steam نفسه، وبيوضح حل Google Play Games الآمن.' },
+    @{ Key = 'organize'; Text = 'نظّم التنزيلات';       X = 290; W = 122; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيعلّم على التنزيلات القديمة والمكررة، وبتتنقل لمجلد احتياطي مش بتتمسح.' },
+    @{ Key = 'undo';     Text = 'تراجع عن آخر نقل';     X = 144; W = 138; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيرجع ملفات آخر عملية نقل لمكانها الأصلي.' },
+    @{ Key = 'update';   Text = 'في تحديث؟';            X = 20;  W = 116; Back = '#1C1F24'; Hover = '#242932'; Fore = '#F9FAFB'; Bold = $true; Tip = 'بيدور على نسخة جديدة، ولو فيه هيعرضها عليك الأول ومش هيتثبت حاجة من غير موافقتك.' }
 )
 $btnRefs = @{}
 foreach ($b in $buttons) {
     $btn = New-Object System.Windows.Forms.Button
     $btn.Text = $b.Text
-    $btn.Location = New-Object System.Drawing.Point($b.X, 162)
-    $btn.Size = New-Object System.Drawing.Size($b.W, 44)
+    $btn.Location = New-Object System.Drawing.Point($b.X, 212)
+    $btn.Size = New-Object System.Drawing.Size($b.W, 50)
     $btn.FlatStyle = 'Flat'
     $btn.BackColor = Get-Color $b.Back
     $btn.ForeColor = Get-Color $b.Fore
     $btn.FlatAppearance.MouseOverBackColor = Get-Color $b.Hover
     $btn.FlatAppearance.MouseDownBackColor = Get-Color $b.Hover
-    if ($b.Key -eq 'update') {
+    if ($b.Key -ne 'scan') {
         $btn.FlatAppearance.BorderSize = 1
-        $btn.FlatAppearance.BorderColor = Get-Color '#CBD5E1'
+        $btn.FlatAppearance.BorderColor = Get-Color '#2A2E35'
     } else {
         $btn.FlatAppearance.BorderSize = 0
     }
     if ($b.Bold) {
-        $btn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+        $btn.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     } else {
-        $btn.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+        $btn.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
     }
     $btn.Cursor = 'Hand'
     Register-Rounded $btn 10
@@ -544,8 +559,8 @@ function Show-DeviceInfoDialog($Plugin) {
     $dlg.MaximizeBox = $false
     $dlg.RightToLeft = 'Yes'
     $dlg.RightToLeftLayout = $false
-    $dlg.BackColor = Get-Color '#F8FAFC'
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $dlg.BackColor = Get-Color '#121417'
+    $dlg.Font = New-Object System.Drawing.Font($script:UiFont, 11)
     if (Test-Path -LiteralPath $iconFile) {
         try { $dlg.Icon = New-Object System.Drawing.Icon($iconFile) } catch { }
     }
@@ -554,8 +569,8 @@ function Show-DeviceInfoDialog($Plugin) {
     $head.Location = New-Object System.Drawing.Point(20, 12)
     $head.Size = New-Object System.Drawing.Size(860, 26)
     $head.TextAlign = 'MiddleRight'
-    $head.ForeColor = Get-Color '#0F172A'
-    $head.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $head.ForeColor = Get-Color '#F9FAFB'
+    $head.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     $dlg.Controls.Add($head)
     $box = New-Object System.Windows.Forms.TextBox
     $box.Multiline = $true
@@ -563,10 +578,10 @@ function Show-DeviceInfoDialog($Plugin) {
     $box.ScrollBars = 'Vertical'
     $box.Location = New-Object System.Drawing.Point(20, 46)
     $box.Size = New-Object System.Drawing.Size(860, 510)
-    $box.BackColor = Get-Color '#FFFFFF'
-    $box.ForeColor = Get-Color '#1E293B'
+    $box.BackColor = Get-Color '#1C1F24'
+    $box.ForeColor = Get-Color '#E5E7EB'
     $box.BorderStyle = 'FixedSingle'
-    $box.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+    $box.Font = New-Object System.Drawing.Font($script:UiFont, 11.5)
     $box.Text = 'دوس «افحص الجهاز الآن» وأنا أقرأ مواصفات جهازك وأعرضها مع تحليل محلي. الأرقام التسلسلية والمعرفات الحساسة محجوبة.'
     $dlg.Controls.Add($box)
     $mkBtn = {
@@ -581,7 +596,7 @@ function Show-DeviceInfoDialog($Plugin) {
         $b.ForeColor = Get-Color '#FFFFFF'
         $b.FlatAppearance.MouseOverBackColor = Get-Color $Hover
         $b.FlatAppearance.MouseDownBackColor = Get-Color $Hover
-        $b.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+        $b.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
         $b.Cursor = 'Hand'
         Register-Rounded $b 10
         $dlg.Controls.Add($b)
@@ -661,17 +676,19 @@ function Show-DeviceInfoDialog($Plugin) {
 }
 $toolsLabel = New-Object System.Windows.Forms.Label
 $toolsLabel.Text = 'مكتبة الأدوات:'
+$toolsLabel.Visible = $false
 $toolsLabel.Location = New-Object System.Drawing.Point(828, 212)
 $toolsLabel.Size = New-Object System.Drawing.Size(132, 44)
 $toolsLabel.TextAlign = 'MiddleRight'
-$toolsLabel.ForeColor = Get-Color '#0F172A'
-$toolsLabel.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)
+$toolsLabel.ForeColor = Get-Color '#F9FAFB'
+$toolsLabel.Font = New-Object System.Drawing.Font($script:UiFont, 12.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($toolsLabel)
 $toolX = 816
 $toolsCatalog = @(Get-ToolsCatalog)
 if ($toolsCatalog.Count -eq 0) {
     $none = New-Object System.Windows.Forms.Label
     $none.Text = 'مفيش أدوات متاحة حالياً.'
+    $none.Visible = $false
     $none.Location = New-Object System.Drawing.Point(20, 212)
     $none.Size = New-Object System.Drawing.Size(796, 44)
     $none.TextAlign = 'MiddleRight'
@@ -681,6 +698,7 @@ if ($toolsCatalog.Count -eq 0) {
 foreach ($tool in $toolsCatalog) {
     $toolBtn = New-Object System.Windows.Forms.Button
     if ($tool.Id -eq 'device-info') { $toolBtn.Text = 'مواصفات جهازي' } else { $toolBtn.Text = $tool.Name }
+    $toolBtn.Visible = $false
     $toolBtn.Location = New-Object System.Drawing.Point(($toolX - 220), 212)
     $toolBtn.Size = New-Object System.Drawing.Size(220, 44)
     $toolBtn.FlatStyle = 'Flat'
@@ -689,7 +707,7 @@ foreach ($tool in $toolsCatalog) {
     $toolBtn.ForeColor = Get-Color '#FFFFFF'
     $toolBtn.FlatAppearance.MouseOverBackColor = Get-Color '#155E75'
     $toolBtn.FlatAppearance.MouseDownBackColor = Get-Color '#155E75'
-    $toolBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)
+    $toolBtn.Font = New-Object System.Drawing.Font($script:UiFont, 12.5, [System.Drawing.FontStyle]::Bold)
     $toolBtn.Cursor = 'Hand'
     $toolBtn.Name = $tool.Id
     Register-Rounded $toolBtn 10
@@ -703,78 +721,411 @@ foreach ($tool in $toolsCatalog) {
 
 $reportLabel = New-Object System.Windows.Forms.Label
 $reportLabel.Text = 'نتيجة الفحص:'
-$reportLabel.Location = New-Object System.Drawing.Point(20, 262)
-$reportLabel.Size = New-Object System.Drawing.Size(940, 20)
+$reportLabel.Location = New-Object System.Drawing.Point(20, 278)
+$reportLabel.Size = New-Object System.Drawing.Size(924, 22)
 $reportLabel.TextAlign = 'MiddleRight'
-$reportLabel.ForeColor = Get-Color '#0F172A'
-$reportLabel.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$reportLabel.ForeColor = Get-Color '#F9FAFB'
+$reportLabel.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($reportLabel)
 
 $report = New-Object System.Windows.Forms.TextBox
 $report.Multiline = $true
 $report.ReadOnly = $true
 $report.ScrollBars = 'Vertical'
-$report.Location = New-Object System.Drawing.Point(20, 284)
-$report.Size = New-Object System.Drawing.Size(940, 170)
-$report.BackColor = Get-Color '#FFFFFF'
-$report.ForeColor = Get-Color '#1E293B'
+$report.Location = New-Object System.Drawing.Point(20, 306)
+$report.Size = New-Object System.Drawing.Size(924, 180)
+$report.BackColor = Get-Color '#1C1F24'
+$report.ForeColor = Get-Color '#E5E7EB'
 $report.BorderStyle = 'FixedSingle'
-$report.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$report.Font = New-Object System.Drawing.Font($script:UiFont, 12)
 $report.Text = 'دوس «افحص الجهاز» عشان أشوف المساحة والملفات الكبيرة والمؤقتات، وأعرض لك الاقتراحات. الفحص مش بيمسح ولا بينقل أي حاجة.'
 $form.Controls.Add($report)
 
 $listLabel = New-Object System.Windows.Forms.Label
-$listLabel.Text = 'الاقتراحات (علّم على اللي توافق عليه بس):'
-$listLabel.Location = New-Object System.Drawing.Point(20, 458)
-$listLabel.Size = New-Object System.Drawing.Size(940, 20)
+$listLabel.Text = 'الاقتراحات: علّم على اللي توافق عليه بس'
+$listLabel.Location = New-Object System.Drawing.Point(20, 500)
+$listLabel.Size = New-Object System.Drawing.Size(924, 22)
 $listLabel.TextAlign = 'MiddleRight'
-$listLabel.ForeColor = Get-Color '#0F172A'
-$listLabel.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$listLabel.ForeColor = Get-Color '#F9FAFB'
+$listLabel.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
 $form.Controls.Add($listLabel)
 
 $list = New-Object System.Windows.Forms.CheckedListBox
-$list.Location = New-Object System.Drawing.Point(20, 480)
-$list.Size = New-Object System.Drawing.Size(940, 170)
+$list.Location = New-Object System.Drawing.Point(20, 528)
+$list.Size = New-Object System.Drawing.Size(924, 136)
 $list.CheckOnClick = $true
-$list.BackColor = Get-Color '#FFFFFF'
-$list.ForeColor = Get-Color '#1E293B'
+$list.BackColor = Get-Color '#1C1F24'
+$list.ForeColor = Get-Color '#E5E7EB'
 $list.BorderStyle = 'FixedSingle'
 $list.ItemHeight = 26
-$list.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$list.Font = New-Object System.Drawing.Font($script:UiFont, 12)
 $form.Controls.Add($list)
 
 $execBtn = New-Object System.Windows.Forms.Button
 $execBtn.Text = 'نفّذ اللي علّمت عليه'
-$execBtn.Location = New-Object System.Drawing.Point(700, 656)
-$execBtn.Size = New-Object System.Drawing.Size(260, 44)
+$execBtn.Location = New-Object System.Drawing.Point(684, 680)
+$execBtn.Size = New-Object System.Drawing.Size(260, 48)
 $execBtn.FlatStyle = 'Flat'
 $execBtn.FlatAppearance.BorderSize = 0
 $execBtn.BackColor = Get-Color '#047857'
 $execBtn.ForeColor = Get-Color '#FFFFFF'
 $execBtn.FlatAppearance.MouseOverBackColor = Get-Color '#065F46'
 $execBtn.FlatAppearance.MouseDownBackColor = Get-Color '#065F46'
-$execBtn.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
+$execBtn.Font = New-Object System.Drawing.Font($script:UiFont, 13, [System.Drawing.FontStyle]::Bold)
 $execBtn.Cursor = 'Hand'
 Register-Rounded $execBtn 10
 $toolTip.SetToolTip($execBtn, 'هيسألك تأكيد الأول، والمسح بيروح سلة المحذوفات أو مجلد احتياطي.')
 $form.Controls.Add($execBtn)
 
 $statusPanel = New-Object System.Windows.Forms.Panel
-$statusPanel.Location = New-Object System.Drawing.Point(20, 656)
-$statusPanel.Size = New-Object System.Drawing.Size(664, 44)
-$statusPanel.BackColor = Get-Color '#F8FAFC'
+$statusPanel.Location = New-Object System.Drawing.Point(20, 680)
+$statusPanel.Size = New-Object System.Drawing.Size(648, 48)
+$statusPanel.BackColor = Get-Color '#121417'
 $statusPanel.Add_Paint($script:CardPaint)
 $form.Controls.Add($statusPanel)
 
 $status = New-Object System.Windows.Forms.Label
 $status.Location = New-Object System.Drawing.Point(14, 4)
-$status.Size = New-Object System.Drawing.Size(636, 36)
+$status.Size = New-Object System.Drawing.Size(620, 40)
 $status.TextAlign = 'MiddleRight'
-$status.ForeColor = Get-Color '#334155'
-$status.BackColor = Get-Color '#FFFFFF'
-$status.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$status.ForeColor = Get-Color '#D1D5DB'
+$status.BackColor = Get-Color '#1C1F24'
+$status.Font = New-Object System.Drawing.Font($script:UiFont, 11.5)
 $status.Text = 'جاهز. إصدار ' + $script:Version + ' - دوس «افحص الجهاز» نبدأ.'
 $statusPanel.Controls.Add($status)
+
+
+# --- v3.3 platform shell: right sidebar sections + overlay pages ---
+# The organizer controls keep their exact behaviour; the sidebar only switches
+# which page is visible. Tools/device/store pages are overlays on the content
+# area, so no organizer logic, data or settings are touched.
+$script:SectionPages = @{}
+$script:NavCards = @{}
+$script:NavSubLabels = @{}
+$script:ShellReady = $false
+$script:SectionTitles = @{ organizer = 'المنظم'; tools = 'مكتبة الأدوات'; device = 'مواصفات جهازي'; store = 'متجر الإضافات' }
+function New-SectionPage([string]$Key, [string]$Title, [string]$Subtitle) {
+    $page = New-Object System.Windows.Forms.Panel
+    $page.Location = New-Object System.Drawing.Point(0, 80)
+    $page.Size = New-Object System.Drawing.Size(964, 680)
+    $page.BackColor = Get-Color '#121417'
+    $page.Visible = $false
+    $form.Controls.Add($page)
+    $h = New-Object System.Windows.Forms.Label
+    $h.Text = $Title
+    $h.Location = New-Object System.Drawing.Point(20, 18)
+    $h.Size = New-Object System.Drawing.Size(924, 40)
+    $h.TextAlign = 'MiddleRight'
+    $h.ForeColor = Get-Color '#F9FAFB'
+    $h.Font = New-Object System.Drawing.Font($script:UiFont, 20, [System.Drawing.FontStyle]::Bold)
+    $page.Controls.Add($h)
+    $sub = New-Object System.Windows.Forms.Label
+    $sub.Text = $Subtitle
+    $sub.Location = New-Object System.Drawing.Point(20, 60)
+    $sub.Size = New-Object System.Drawing.Size(924, 26)
+    $sub.TextAlign = 'MiddleRight'
+    $sub.ForeColor = Get-Color '#9CA3AF'
+    $sub.Font = New-Object System.Drawing.Font($script:UiFont, 12)
+    $page.Controls.Add($sub)
+    $script:SectionPages[$Key] = $page
+    return $page
+}
+function Add-PageCard($Page, [int]$X, [int]$Y, [int]$W, [int]$H) {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Location = New-Object System.Drawing.Point($X, $Y)
+    $card.Size = New-Object System.Drawing.Size($W, $H)
+    $card.BackColor = Get-Color '#121417'
+    $card.Add_Paint($script:CardPaint)
+    $Page.Controls.Add($card)
+    return $card
+}
+function Add-CardLabel($Card, [string]$Text, [int]$Y, [int]$H, [double]$Size, [bool]$Bold, [string]$Color) {
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = $Text
+    $lbl.Location = New-Object System.Drawing.Point(20, $Y)
+    $lbl.Size = New-Object System.Drawing.Size(($Card.Width - 40), $H)
+    $lbl.TextAlign = 'TopRight'
+    $lbl.ForeColor = Get-Color $Color
+    $lbl.BackColor = Get-Color '#1C1F24'
+    if ($Bold) { $lbl.Font = New-Object System.Drawing.Font($script:UiFont, $Size, [System.Drawing.FontStyle]::Bold) }
+    else { $lbl.Font = New-Object System.Drawing.Font($script:UiFont, $Size) }
+    $Card.Controls.Add($lbl)
+    return $lbl
+}
+function Add-CardButton($Card, [string]$Text, [int]$Y, [string]$Back, [string]$Hover) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $Text
+    $b.Location = New-Object System.Drawing.Point(($Card.Width - 240), $Y)
+    $b.Size = New-Object System.Drawing.Size(220, 48)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 0
+    $b.BackColor = Get-Color $Back
+    $b.ForeColor = Get-Color '#FFFFFF'
+    $b.FlatAppearance.MouseOverBackColor = Get-Color $Hover
+    $b.FlatAppearance.MouseDownBackColor = Get-Color $Hover
+    $b.Font = New-Object System.Drawing.Font($script:UiFont, 13, [System.Drawing.FontStyle]::Bold)
+    $b.Cursor = 'Hand'
+    Register-Rounded $b 10
+    $Card.Controls.Add($b)
+    return $b
+}
+
+# Tools library page: one card per discovered plugin, automatic from catalog.
+$toolsPage = New-SectionPage 'tools' 'مكتبة الأدوات' 'كل أدواتك في مكان واحد. أي أداة جديدة هتظهر هنا لوحدها، بصلاحياتها اللي توافق عليها بنفسك.'
+$toolCardY = 104
+$toolsPage.AutoScroll = $true
+$libraryCatalog = @($toolsCatalog)
+if ($libraryCatalog.Count -eq 0) {
+    $emptyCard = Add-PageCard $toolsPage 20 $toolCardY 924 140
+    [void](Add-CardLabel $emptyCard 'مفيش أدوات متاحة حالياً.' 24 36 15 $true '#F9FAFB')
+    [void](Add-CardLabel $emptyCard 'باقي وظائف البرنامج شغالة عادي من قسم المنظم.' 66 30 12 $false '#9CA3AF')
+}
+foreach ($tool in $libraryCatalog) {
+    $card = Add-PageCard $toolsPage 20 $toolCardY 924 150
+    $toolTitle = $tool.Name
+    if ($tool.Id -eq 'device-info') { $toolTitle = 'مواصفات جهازي' }
+    [void](Add-CardLabel $card $toolTitle 16 36 17 $true '#F9FAFB')
+    [void](Add-CardLabel $card ([string]$tool.Description) 54 42 12 $false '#D1D5DB')
+    $stateText = 'مفعلة'
+    if (-not $tool.Valid) { $stateText = 'تعريفها غير صالح ومش هتشتغل' }
+    elseif (-not $tool.Enabled) { $stateText = 'تحتاج موافقتك على الصلاحيات أو معطلة' }
+    $metaLabel = Add-CardLabel $card ('إصدار ' + $tool.Version + ' - ' + $tool.Category + ' - ' + $stateText) 102 26 11.5 $false '#9CA3AF'
+    $metaLabel.Width = 640
+    $metaLabel.Location = New-Object System.Drawing.Point(20, 102)
+    $openBtn = Add-CardButton $card 'افتح الأداة' 88 '#0E7490' '#155E75'
+    $openBtn.Name = $tool.Id
+    $openBtn.Add_Click({ param($sender, $e) Invoke-ToolPlugin ([string]$sender.Name) })
+    $toolCardY += 166
+}
+
+# Device info page: explains the tool, opens the existing read-only dialog.
+$devicePage = New-SectionPage 'device' 'مواصفات جهازي' 'فحص قراءة فقط من Windows، من غير إدخال موديل ومن غير إرسال أي بيانات للإنترنت.'
+$deviceCard = Add-PageCard $devicePage 20 104 924 260
+[void](Add-CardLabel $deviceCard 'اعرف جهازك كله بضغطة واحدة' 22 40 18 $true '#F9FAFB')
+[void](Add-CardLabel $deviceCard 'المعالج والرام وكارت الشاشة والأقراص والبطارية والشبكة والتعريفات، مع تحليل محلي لنقاط القوة والضعف والترقيات الممكنة.' 72 56 13 $false '#D1D5DB')
+[void](Add-CardLabel $deviceCard 'الأرقام التسلسلية والمعرفات الحساسة محجوبة، وتقدر تصدّر تقرير PDF على جهازك.' 132 30 12.5 $false '#9CA3AF')
+$deviceBtn = Add-CardButton $deviceCard 'افحص مواصفات جهازي' 196 '#2563EB' '#1D4ED8'
+$deviceBtn.Add_Click({ Invoke-ToolPlugin 'device-info' })
+
+# App store page: honest placeholder until the store is approved and merged.
+$storePage = New-SectionPage 'store' 'متجر الإضافات' 'قريباً: هتقدر تثبّت أدوات جديدة وتحدّثها وتعطّلها من هنا، بصلاحيات توافق عليها بنفسك.'
+$storeCard = Add-PageCard $storePage 20 104 924 260
+[void](Add-CardLabel $storeCard 'المتجر لسه في التجهيز' 22 40 18 $true '#F9FAFB')
+[void](Add-CardLabel $storeCard 'أدوات مستقبلية مخططة: مدير البرامج، فحص وصيانة الجهاز، إدارة بدء التشغيل، مراقبة الشبكة، تحليل التخزين، مركز الحماية، والمساعد الذكي.' 72 56 13 $false '#D1D5DB')
+[void](Add-CardLabel $storeCard 'مش هيتثبت أي حاجة على جهازك من غير مراجعتك وموافقتك الصريحة.' 132 30 12.5 $false '#9CA3AF')
+$storeBtn = Add-CardButton $storeCard 'قريباً' 196 '#64748B' '#64748B'
+$storeBtn.Enabled = $false
+
+function Show-Section([string]$Key) {
+    foreach ($k in @($script:SectionPages.Keys)) {
+        $script:SectionPages[$k].Visible = ($k -eq $Key)
+        if ($script:SectionPages[$k].Visible) { $script:SectionPages[$k].BringToFront() }
+    }
+    # Organizer controls must not stay tabbable/live under a covering page.
+    $mainEnabled = ($Key -eq 'organizer')
+    foreach ($c in @($btnRefs.Values) + @($report, $list, $execBtn)) {
+        $c.Enabled = $mainEnabled
+        $c.TabStop = $mainEnabled
+    }
+    foreach ($k in @($script:NavCards.Keys)) {
+        if ($k -eq $Key) {
+            $script:NavCards[$k].BackColor = Get-Color '#2563EB'
+            $script:NavSubLabels[$k].ForeColor = Get-Color '#DBEAFE'
+        } else {
+            $script:NavCards[$k].BackColor = Get-Color '#1C1F24'
+            $script:NavSubLabels[$k].ForeColor = Get-Color '#9CA3AF'
+        }
+        $script:NavCards[$k].Invalidate($true)
+    }
+    $sidebar.BringToFront()
+}
+
+$sidebar = New-Object System.Windows.Forms.Panel
+$sidebar.Location = New-Object System.Drawing.Point(964, 80)
+$sidebar.Size = New-Object System.Drawing.Size(220, 680)
+$sidebar.BackColor = Get-Color '#0D0F12'
+$form.Controls.Add($sidebar)
+$navItems = @(
+    @{ Key = 'organizer'; Title = 'المنظم'; Sub = 'تنظيف وتوفير المساحة' },
+    @{ Key = 'tools'; Title = 'مكتبة الأدوات'; Sub = 'كل أدواتك في مكان واحد' },
+    @{ Key = 'device'; Title = 'مواصفات جهازي'; Sub = 'فحص قراءة فقط' },
+    @{ Key = 'store'; Title = 'متجر الإضافات'; Sub = 'قريباً' }
+)
+$navY = 24
+foreach ($item in $navItems) {
+    $nav = New-Object System.Windows.Forms.Panel
+    $nav.Location = New-Object System.Drawing.Point(20, $navY)
+    $nav.Size = New-Object System.Drawing.Size(180, 64)
+    $nav.BackColor = Get-Color '#1C1F24'
+    $nav.Cursor = 'Hand'
+    $nav.Name = $item.Key
+    Register-Rounded $nav 14
+    $navTitle = New-Object System.Windows.Forms.Label
+    $navTitle.Text = $item.Title
+    $navTitle.Location = New-Object System.Drawing.Point(12, 8)
+    $navTitle.Size = New-Object System.Drawing.Size(156, 28)
+    $navTitle.TextAlign = 'MiddleRight'
+    $navTitle.ForeColor = Get-Color '#FFFFFF'
+    $navTitle.BackColor = [System.Drawing.Color]::Transparent
+    $navTitle.Font = New-Object System.Drawing.Font($script:UiFont, 14, [System.Drawing.FontStyle]::Bold)
+    $navTitle.Cursor = 'Hand'
+    $navTitle.Name = $item.Key
+    $nav.Controls.Add($navTitle)
+    $navSub = New-Object System.Windows.Forms.Label
+    $navSub.Text = $item.Sub
+    $navSub.Location = New-Object System.Drawing.Point(12, 36)
+    $navSub.Size = New-Object System.Drawing.Size(156, 22)
+    $navSub.TextAlign = 'MiddleRight'
+    $navSub.ForeColor = Get-Color '#9CA3AF'
+    $navSub.BackColor = [System.Drawing.Color]::Transparent
+    $navSub.Font = New-Object System.Drawing.Font($script:UiFont, 10.5)
+    $navSub.Cursor = 'Hand'
+    $navSub.Name = $item.Key
+    $nav.Controls.Add($navSub)
+    $navClick = { param($sender, $e) Show-Section ([string]$sender.Name) }
+    $nav.Add_Click($navClick)
+    $navTitle.Add_Click($navClick)
+    $navSub.Add_Click($navClick)
+    $sidebar.Controls.Add($nav)
+    $script:NavCards[$item.Key] = $nav
+    $script:NavSubLabels[$item.Key] = $navSub
+    $navY += 78
+}
+$safetyCard = New-Object System.Windows.Forms.Panel
+$safetyCard.Location = New-Object System.Drawing.Point(20, 480)
+$safetyCard.Size = New-Object System.Drawing.Size(180, 150)
+$safetyCard.BackColor = Get-Color '#1C1F24'
+Register-Rounded $safetyCard 14
+$sidebar.Controls.Add($safetyCard)
+$safetyTitle = New-Object System.Windows.Forms.Label
+$safetyTitle.Text = 'أمانك أولاً'
+$safetyTitle.Location = New-Object System.Drawing.Point(12, 12)
+$safetyTitle.Size = New-Object System.Drawing.Size(156, 28)
+$safetyTitle.TextAlign = 'MiddleRight'
+$safetyTitle.ForeColor = Get-Color '#34D399'
+$safetyTitle.BackColor = [System.Drawing.Color]::Transparent
+$safetyTitle.Font = New-Object System.Drawing.Font($script:UiFont, 13, [System.Drawing.FontStyle]::Bold)
+$safetyCard.Controls.Add($safetyTitle)
+$safetyText = New-Object System.Windows.Forms.Label
+$safetyText.Text = 'مفيش مسح ولا نقل من غير تأكيدك، وكل حاجة بسجل.'
+$safetyText.Location = New-Object System.Drawing.Point(12, 46)
+$safetyText.Size = New-Object System.Drawing.Size(156, 92)
+$safetyText.TextAlign = 'TopRight'
+$safetyText.ForeColor = Get-Color '#E2E8F0'
+$safetyText.BackColor = [System.Drawing.Color]::Transparent
+$safetyText.Font = New-Object System.Drawing.Font($script:UiFont, 11.5)
+$safetyCard.Controls.Add($safetyText)
+
+# Top notification bar (instead of popups for minor feedback) with auto-hide.
+$toast = New-Object System.Windows.Forms.Panel
+$toast.Location = New-Object System.Drawing.Point(20, 88)
+$toast.Size = New-Object System.Drawing.Size(924, 38)
+$toast.BackColor = Get-Color '#164E63'
+$toast.Visible = $false
+Register-Rounded $toast 8
+$form.Controls.Add($toast)
+$toastLabel = New-Object System.Windows.Forms.Label
+$toastLabel.Location = New-Object System.Drawing.Point(16, 4)
+$toastLabel.Size = New-Object System.Drawing.Size(892, 30)
+$toastLabel.TextAlign = 'MiddleRight'
+$toastLabel.ForeColor = Get-Color '#ECFEFF'
+$toastLabel.BackColor = [System.Drawing.Color]::Transparent
+$toastLabel.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
+$toast.Controls.Add($toastLabel)
+$toastTimer = New-Object System.Windows.Forms.Timer
+$toastTimer.Interval = 3500
+$toastTimer.Add_Tick({ $toastTimer.Stop(); $toast.Visible = $false })
+function Show-Toast([string]$Text) {
+    $toastLabel.Text = $Text
+    $toast.Visible = $true
+    $toast.BringToFront()
+    $sidebar.BringToFront()
+    $toastTimer.Stop(); $toastTimer.Start()
+}
+
+# Sidebar bottom: update status/action (same approved update flow as main button).
+$sideUpdateBtn = New-Object System.Windows.Forms.Button
+$sideUpdateBtn.Text = 'في تحديث؟'
+$sideUpdateBtn.Location = New-Object System.Drawing.Point(20, 424)
+$sideUpdateBtn.Size = New-Object System.Drawing.Size(180, 44)
+$sideUpdateBtn.FlatStyle = 'Flat'
+$sideUpdateBtn.FlatAppearance.BorderSize = 1
+$sideUpdateBtn.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+$sideUpdateBtn.BackColor = Get-Color '#1C1F24'
+$sideUpdateBtn.ForeColor = Get-Color '#F9FAFB'
+$sideUpdateBtn.FlatAppearance.MouseOverBackColor = Get-Color '#242932'
+$sideUpdateBtn.Font = New-Object System.Drawing.Font($script:UiFont, 12.5, [System.Drawing.FontStyle]::Bold)
+$sideUpdateBtn.Cursor = 'Hand'
+Register-Rounded $sideUpdateBtn 8
+$sidebar.Controls.Add($sideUpdateBtn)
+
+# Device page Bento grid: category cards filled by the read-only scan dialog.
+$script:BentoLabels = @()
+$bentoTitles = @('المعالج والرام', 'الشاشة وكارت الشاشة', 'الأقراص والبطارية', 'الشبكة والتعريفات')
+$bentoIndex = 0
+foreach ($bentoTitle in $bentoTitles) {
+    $bentoX = 508
+    if (($bentoIndex % 2) -eq 1) { $bentoX = 20 }
+    $bentoY = 380
+    if ($bentoIndex -ge 2) { $bentoY = 516 }
+    $bento = Add-PageCard $devicePage $bentoX $bentoY 436 120
+    [void](Add-CardLabel $bento $bentoTitle 18 34 15 $true '#F9FAFB')
+    $script:BentoLabels += (Add-CardLabel $bento 'تفاصيلها في تقرير الفحص الكامل.' 58 28 12 $false '#9CA3AF')
+    $bentoIndex++
+}
+# Copy-report button: read-only scan + report text to clipboard, no identifiers.
+$copyBtn = New-Object System.Windows.Forms.Button
+$copyBtn.Text = 'انسخ التقرير'
+$copyBtn.Location = New-Object System.Drawing.Point(444, 196)
+$copyBtn.Size = New-Object System.Drawing.Size(220, 48)
+$copyBtn.FlatStyle = 'Flat'
+$copyBtn.FlatAppearance.BorderSize = 1
+$copyBtn.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+$copyBtn.BackColor = Get-Color '#242932'
+$copyBtn.ForeColor = Get-Color '#F9FAFB'
+$copyBtn.FlatAppearance.MouseOverBackColor = Get-Color '#2A2E35'
+$copyBtn.Font = New-Object System.Drawing.Font($script:UiFont, 13, [System.Drawing.FontStyle]::Bold)
+$copyBtn.Cursor = 'Hand'
+Register-Rounded $copyBtn 8
+$deviceCard.Controls.Add($copyBtn)
+$copyBtn.Add_Click({
+    $plugin = @(Get-ToolsCatalog | Where-Object { $_.Id -eq 'device-info' }) | Select-Object -First 1
+    if ($null -eq $plugin -or -not (Confirm-PluginReady $plugin)) { return }
+    Show-Toast 'بفحص الجهاز قراءة فقط عشان أنسخ التقرير...'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $scan = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.scan' -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+    if (-not $scan.Success) { Show-Toast ('الفحص فشل: ' + $scan.Error); return }
+    $script:DeviceInfo = $scan.Output
+    $analysis = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.analysis' -Arguments @{ Info = $script:DeviceInfo } -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+    $reportArgs = @{ Info = $script:DeviceInfo }
+    if ($analysis.Success) { $script:DeviceAnalysis = $analysis.Output; $reportArgs['Analysis'] = $script:DeviceAnalysis }
+    $rep = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.report' -Arguments $reportArgs -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+    if (-not $rep.Success) { Show-Toast ('تنسيق التقرير فشل: ' + $rep.Error); return }
+    try { [System.Windows.Forms.Clipboard]::SetText((@($rep.Output) -join "`r`n")) }
+    catch { Show-Toast 'الحافظة مشغولة، جرّب النسخ تاني.'; return }
+    foreach ($bentoLabel in @($script:BentoLabels)) { $bentoLabel.Text = 'تم فحصها، والتفاصيل في التقرير المنسوخ.' }
+    Show-Toast 'التقرير اتنسخ، من غير معرفات حساسة.'
+    Write-Log 'DEVICE-INFO report copied to clipboard (identifiers masked)'
+})
+
+Show-Section 'organizer'
+$script:ShellReady = $true
+$sideUpdateBtn.Add_Click({ Check-Update $true })
+$form.KeyPreview = $true
+$form.Add_KeyDown({
+    param($sender, $e)
+    if (-not $e.Control) { return }
+    switch ($e.KeyCode) {
+        'D1' { Show-Section 'organizer'; $e.SuppressKeyPress = $true }
+        'NumPad1' { Show-Section 'organizer'; $e.SuppressKeyPress = $true }
+        'D2' { Show-Section 'tools'; $e.SuppressKeyPress = $true }
+        'NumPad2' { Show-Section 'tools'; $e.SuppressKeyPress = $true }
+        'D3' { Show-Section 'device'; $e.SuppressKeyPress = $true }
+        'NumPad3' { Show-Section 'device'; $e.SuppressKeyPress = $true }
+        'D4' { Show-Section 'store'; $e.SuppressKeyPress = $true }
+        'NumPad4' { Show-Section 'store'; $e.SuppressKeyPress = $true }
+    }
+})
 
 # On a short screen (1366x768, or 125% display scaling) the execute button must
 # never fall below the taskbar: shrink only the two text boxes, equally, and
@@ -784,21 +1135,14 @@ function Fit-FormToScreen {
     if ($script:FormFitted) { return }
     $script:FormFitted = $true
     $work = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
-    $overflow = $form.Height - $work.Height + 8
-    if ($overflow -le 0) { return }
-    $reduceReport = [math]::Min([int][math]::Ceiling($overflow / 2), [math]::Max(0, $report.Height - 80))
-    $reduceList = [math]::Min(($overflow - $reduceReport), [math]::Max(0, $list.Height - 80))
-    if ($reduceReport -gt 0) {
-        $report.Height = $report.Height - $reduceReport
-        $listLabel.Top = $listLabel.Top - $reduceReport
-        $list.Top = $list.Top - $reduceReport
-    }
-    if ($reduceList -gt 0) { $list.Height = $list.Height - $reduceList }
-    $totalReduce = $reduceReport + $reduceList
-    if ($totalReduce -gt 0) {
-        $execBtn.Top = $execBtn.Top - $totalReduce
-        $statusPanel.Top = $statusPanel.Top - $totalReduce
-        $form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($form.ClientSize.Height - $totalReduce))
+    # Scale the whole shell as one unit (sidebar, pages and organizer alike)
+    # so nothing is clipped at 125/150% scaling or on short screens.
+    $factorW = $work.Width / $form.Width
+    $factorH = $work.Height / $form.Height
+    $factor = [math]::Min(1.0, [math]::Min($factorW, $factorH))
+    if ($factor -lt 1.0) {
+        $f = [single]$factor
+        $form.Scale((New-Object System.Drawing.SizeF($f, $f)))
     }
     $x = $work.X + [math]::Max(0, [int](($work.Width - $form.Width) / 2))
     $y = $work.Y + [math]::Max(0, [int](($work.Height - $form.Height) / 2))
@@ -1428,19 +1772,23 @@ function Invoke-GamesMove {
     $dlg.MinimizeBox = $false
     $dlg.RightToLeft = 'Yes'
     $dlg.RightToLeftLayout = $false
-    $dlg.BackColor = Get-Color '#F8FAFC'
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $dlg.BackColor = Get-Color '#121417'
+    $dlg.Font = New-Object System.Drawing.Font($script:UiFont, 11)
     $head = New-Object System.Windows.Forms.Label
     $head.Text = 'ألعاب Steam اللي على قرص C (اختار لعبة):'
     $head.Location = New-Object System.Drawing.Point(20, 14)
     $head.Size = New-Object System.Drawing.Size(740, 24)
     $head.TextAlign = 'MiddleRight'
-    $head.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $head.ForeColor = Get-Color '#F9FAFB'
+    $head.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     $dlg.Controls.Add($head)
     $listBox = New-Object System.Windows.Forms.ListBox
     $listBox.Location = New-Object System.Drawing.Point(20, 42)
     $listBox.Size = New-Object System.Drawing.Size(740, 110)
-    $listBox.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+    $listBox.BackColor = Get-Color '#1C1F24'
+    $listBox.ForeColor = Get-Color '#E5E7EB'
+    $listBox.BorderStyle = 'FixedSingle'
+    $listBox.Font = New-Object System.Drawing.Font($script:UiFont, 11.5)
     $dlg.Controls.Add($listBox)
     $info = New-Object System.Windows.Forms.TextBox
     $info.Multiline = $true
@@ -1448,9 +1796,11 @@ function Invoke-GamesMove {
     $info.ScrollBars = 'Vertical'
     $info.Location = New-Object System.Drawing.Point(20, 162)
     $info.Size = New-Object System.Drawing.Size(740, 340)
-    $info.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $info.Font = New-Object System.Drawing.Font($script:UiFont, 11)
     $info.TextAlign = 'Right'
-    $info.BackColor = Get-Color '#FFFFFF'
+    $info.BackColor = Get-Color '#1C1F24'
+    $info.ForeColor = Get-Color '#E5E7EB'
+    $info.BorderStyle = 'FixedSingle'
     $dlg.Controls.Add($info)
     $moveBtn = New-Object System.Windows.Forms.Button
     $moveBtn.Text = 'أكّد وافتح Steam للنقل'
@@ -1458,9 +1808,9 @@ function Invoke-GamesMove {
     $moveBtn.Size = New-Object System.Drawing.Size(240, 44)
     $moveBtn.FlatStyle = 'Flat'
     $moveBtn.FlatAppearance.BorderSize = 0
-    $moveBtn.BackColor = Get-Color '#C2410C'
+    $moveBtn.BackColor = Get-Color '#2563EB'
     $moveBtn.ForeColor = Get-Color '#FFFFFF'
-    $moveBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $moveBtn.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     $moveBtn.Cursor = 'Hand'
     $dlg.Controls.Add($moveBtn)
     $verifyBtn = New-Object System.Windows.Forms.Button
@@ -1471,7 +1821,7 @@ function Invoke-GamesMove {
     $verifyBtn.FlatAppearance.BorderSize = 0
     $verifyBtn.BackColor = Get-Color '#047857'
     $verifyBtn.ForeColor = Get-Color '#FFFFFF'
-    $verifyBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $verifyBtn.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     $verifyBtn.Cursor = 'Hand'
     $dlg.Controls.Add($verifyBtn)
     $appsBtn = New-Object System.Windows.Forms.Button
@@ -1479,9 +1829,9 @@ function Invoke-GamesMove {
     $appsBtn.Location = New-Object System.Drawing.Point(120, 516)
     $appsBtn.Size = New-Object System.Drawing.Size(160, 44)
     $appsBtn.FlatStyle = 'Flat'
-    $appsBtn.BackColor = Get-Color '#FFFFFF'
-    $appsBtn.ForeColor = Get-Color '#0F172A'
-    $appsBtn.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $appsBtn.BackColor = Get-Color '#1C1F24'
+    $appsBtn.ForeColor = Get-Color '#F9FAFB'
+    $appsBtn.Font = New-Object System.Drawing.Font($script:UiFont, 11, [System.Drawing.FontStyle]::Bold)
     $appsBtn.Cursor = 'Hand'
     $dlg.Controls.Add($appsBtn)
     $closeBtn = New-Object System.Windows.Forms.Button
@@ -1491,7 +1841,7 @@ function Invoke-GamesMove {
     $closeBtn.FlatStyle = 'Flat'
     $closeBtn.BackColor = Get-Color '#64748B'
     $closeBtn.ForeColor = Get-Color '#FFFFFF'
-    $closeBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $closeBtn.Font = New-Object System.Drawing.Font($script:UiFont, 12, [System.Drawing.FontStyle]::Bold)
     $closeBtn.Cursor = 'Hand'
     $dlg.Controls.Add($closeBtn)
     $script:GamesUi = @{ List = $listBox; Info = $info; MoveBtn = $moveBtn }
