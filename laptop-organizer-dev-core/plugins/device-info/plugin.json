@@ -1,41 +1,57 @@
 {
   "id": "device-info",
   "name": "My Laptop Info – مواصفات جهازي",
-  "icon": "../../device-info/icon.svg",
+  "icon": "icon.svg",
   "description": "فحص تلقائي لمواصفات الجهاز بقراءة Windows وWMI/CIM (قراءة فقط)، تحليل محلي مبني على القراءات، وتقرير PDF محلي بلا معرفات حساسة افتراضياً.",
   "version": "0.1.0",
   "category": "الجهاز",
-  "entryModule": "../../device-info/MizoDeviceInfo.psm1",
-  "permissions": ["device.read", "storage.read", "report.export.local", "assistant.commands"],
+  "entryModule": "MizoDeviceInfo.psm1",
+  "permissions": [
+    "device.read",
+    "storage.read",
+    "report.export.local",
+    "assistant.commands"
+  ],
   "commands": [
     {
       "id": "device.scan",
       "title": "افحص الجهاز الآن",
       "description": "قراءة مواصفات الجهاز كاملة (قراءة فقط، معرفات حساسة محجوبة افتراضياً)",
       "entryFunction": "Get-MizoDeviceInfo",
-      "requiredPermissions": ["device.read"]
+      "requiredPermissions": [
+        "device.read"
+      ]
     },
     {
       "id": "device.analysis",
       "title": "تحليل الجهاز",
       "description": "نقاط قوة وضعف وترقيات وتوصيات مبنية على قراءات الفحص فقط",
       "entryFunction": "Get-MizoDeviceAnalysis",
-      "requiredPermissions": ["device.read"]
+      "requiredPermissions": [
+        "device.read"
+      ]
     },
     {
       "id": "device.report",
       "title": "تقرير المواصفات",
       "description": "تنسيق تقرير عربي منقّى من المعرفات الحساسة",
       "entryFunction": "Format-MizoDeviceReport",
-      "requiredPermissions": ["device.read"]
+      "requiredPermissions": [
+        "device.read"
+      ]
     },
     {
       "id": "device.report-pdf",
       "title": "صدّر تقرير PDF",
       "description": "توليد PDF محلياً من غير إنترنت، بلا معرفات حساسة دون موافقة صريحة",
       "entryFunction": "Export-MizoDeviceReportPdf",
-      "requiredPermissions": ["device.read", "report.export.local"]
+      "requiredPermissions": [
+        "device.read",
+        "report.export.local"
+      ]
     }
   ],
-  "ui": { "entry": "../../device-info/index.html" }
+  "ui": {
+    "entry": "index.html"
+  }
 }

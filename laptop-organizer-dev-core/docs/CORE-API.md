@@ -55,7 +55,7 @@ $result   = Invoke-MizoExecute -Actions $actions -Approval $approval
 |---|---|---|---|
 | `Format-MizoSize` | `-Bytes` | نص عربي (`1.50 جيجا`...) | نفس عتبات ودقة 3.1.2 بالضبط |
 | `Get-MizoFolderSize` | `-Path` | `[long]` بايت | قراءة فقط؛ مجلد مفقود = 0 |
-| `Test-MizoProtectedPath` | `-Path` | `[bool]` | تطبيع كامل أولاً (نسبي، `C:Windows`، `%SystemRoot%`، 8.3، نقاط أخيرة، junction/symlink) ثم حارس Windows/Program Files/ProgramData/System Volume Information/$Recycle.Bin والجذور؛ الغامض محمي |
+| `Test-MizoProtectedPath` | `-Path` | `[bool]` | تطبيع كامل أولاً (نسبي، `C:Windows`، `%SystemRoot%`، 8.3، نقاط أخيرة، **حرف SUBST يُحل لهدفه الحقيقي** عبر QueryDosDevice وسلاسل SUBST، junction/symlink) ثم حارس Windows/Program Files/ProgramData/System Volume Information/$Recycle.Bin والجذور؛ الغامض محمي |
 | `Get-MizoDriveInfo` | `-Letters` (الافتراضي `C,D`) | قائمة `{Letter, Exists, Free, Used, Total, PercentFree, FreeFormatted, TotalFormatted}` | قراءة فقط |
 
 ### موافقة مرتبطة

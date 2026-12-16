@@ -14,8 +14,23 @@
       * Permissions are per-plugin and NEVER granted generally or
         automatically. Granting requires an approval bound to that exact
         plugin id + version + permission set (fingerprint, 15-minute
-        expiry, single-use). A permission change in an update requires a
-        NEW approval; old grants do not carry over.
+        expiry, single-use). Grants may be PARTIAL: the user can approve a
+        subset (e.g. device.read without report.export.local) and the
+        plugin then runs only the commands whose permissions are granted.
+        Permissions added by an update require a NEW approval for the
+        added ones; already-granted ones are preserved, never widened.
+      * entryModule, icon and ui.entry must stay INSIDE the plugin folder
+        (no absolute paths, no .. escape), and a command's entryFunction
+        must be a function EXPORTED BY THAT PLUGIN'S OWN MODULE. Host
+        cmdlets and functions from other modules (Remove-Item and kin)
+        are refused even if a manifest declares them, so permissions
+        actually govern what the host will invoke.
+      * Sensitive identifiers and local report export need their own
+        bound approval object: IncludeSensitiveIdentifiers in Arguments
+        is refused without a 'sensitive-identifiers' approval bound to
+        the command, and a report-export command needs a 'report-export'
+        approval bound to the exact destination path the user chose
+        (plus the sensitive/overwrite flags) - no free-form Path writes.
       * Enable/disable/remove are registry operations. Removing files
         needs its own bound approval and sends the folder to the Recycle
         Bin (never permanent deletion).
@@ -55,6 +70,18 @@ $script:MizoKnownPermissions = @(
 )
 $script:MizoConsumedPluginApprovals = @{}
 
+# Host commands a plugin manifest may never name as entryFunction, even if
+# the plugin module re-exports a function with that name: invoking them
+# through the host would bypass the permission model entirely.
+$script:MizoForbiddenEntryFunctions = @(
+    'Remove-Item', 'Move-Item', 'Copy-Item', 'Rename-Item', 'New-Item',
+    'Set-Item', 'Clear-Item', 'Set-Content', 'Add-Content', 'Clear-Content',
+    'Out-File', 'Invoke-Expression', 'Invoke-Command', 'Start-Process',
+    'Stop-Process', 'Start-Job', 'Import-Module', 'Remove-Module',
+    'Invoke-WebRequest', 'Invoke-RestMethod', 'Set-ExecutionPolicy',
+    'Clear-RecycleBin', 'Stop-Computer', 'Restart-Computer'
+)
+
 function Get-MizoPluginProp {
     param($Object, [string]$Name, $Default = $null)
     if ($null -eq $Object) { return $Default }
@@ -86,6 +113,80 @@ function Write-MizoPluginLog {
         Add-Content -LiteralPath (Join-Path $LogRoot ($PluginId + '.log')) `
             -Value $line -Encoding UTF8
     } catch { }
+}
+
+function Test-MizoPluginPathInside {
+    # Lexical containment: a manifest-relative path (entryModule, icon,
+    # ui.entry) must stay inside the plugin folder. Absolute paths, drive
+    # or UNC roots, environment variables, alternate data streams and any
+    # .. segment that climbs out are refused, on either slash style.
+    param([AllowEmptyString()][string]$RelativePath)
+    if ([string]::IsNullOrWhiteSpace($RelativePath)) { return $false }
+    $rel = $RelativePath.Trim().Trim('"')
+    if ($rel -match '%[^%]+%') { return $false }
+    if ($rel -match '^[A-Za-z]:') { return $false }
+    if ($rel.StartsWith('\\') -or $rel.StartsWith('/') -or $rel.StartsWith('\')) { return $false }
+    if ($rel.Contains(':')) { return $false }
+    $depth = 0
+    foreach ($segment in @($rel -split '[\\/]')) {
+        if ($segment -eq '' -or $segment -eq '.') { continue }
+        if ($segment -eq '..') {
+            $depth--
+            if ($depth -lt 0) { return $false }
+        } else { $depth++ }
+    }
+    return ($depth -gt 0)
+}
+
+function Resolve-MizoPluginLogRoot {
+    # Per-plugin log by DEFAULT: <PluginsRoot>\logs\<plugin-id>.log.
+    # Callers may still pass an explicit -LogRoot.
+    param([string]$PluginsRoot, [string]$LogRoot)
+    if (-not [string]::IsNullOrWhiteSpace($LogRoot)) { return $LogRoot }
+    if ([string]::IsNullOrWhiteSpace($PluginsRoot)) { return $LogRoot }
+    return (Join-Path $PluginsRoot 'logs')
+}
+
+function Get-MizoPluginExportSnapshot {
+    <#
+    .SYNOPSIS
+        The exact string a 'report-export' approval binds to: the
+        destination path the user chose (normalised full path) plus
+        whether sensitive identifiers and overwriting an existing file
+        were approved. Any other path/flag combination is a different
+        approval and is refused.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [switch]$IncludeSensitiveIdentifiers,
+        [switch]$OverwriteExisting
+    )
+    $full = $Path.Trim().Trim('"')
+    try { $full = [IO.Path]::GetFullPath($full) } catch { }
+    return ('report-export-v1|path=' + $full.ToLowerInvariant() +
+        '|sensitive=' + [int][bool]$IncludeSensitiveIdentifiers +
+        '|overwrite=' + [int][bool]$OverwriteExisting)
+}
+
+function Get-MizoPluginUpdateSnapshot {
+    <#
+    .SYNOPSIS
+        The exact string a 'plugin-update' approval binds to: package
+        SHA256, signer thumbprint, download URL, change type and a hash
+        of the exact changes text shown to the user. Changing any of
+        them after approval invalidates the approval.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$CatalogEntry)
+    $changes = [string](Get-MizoPluginProp $CatalogEntry 'changes' '')
+    return ('plugin-update-v2|sha256=' +
+        ([string](Get-MizoPluginProp $CatalogEntry 'sha256' '')).Trim().ToLowerInvariant() +
+        '|signer=' +
+        ([string](Get-MizoPluginProp $CatalogEntry 'signerThumbprint' '')).Replace(' ', '').ToLowerInvariant() +
+        '|zipUrl=' + ([string](Get-MizoPluginProp $CatalogEntry 'zipUrl' '')).Trim() +
+        '|changeType=' + ([string](Get-MizoPluginProp $CatalogEntry 'changeType' 'update')).Trim().ToLowerInvariant() +
+        '|changesSha256=' + (Get-MizoPluginSha256OfText -Text $changes))
 }
 
 # ---------------------------------------------------------------------------
@@ -129,8 +230,13 @@ function Test-MizoPluginManifest {
         }
         if ($seenCommands.ContainsKey($cmdId)) { $problems += ('أمر مكرر: ' + $cmdId) }
         $seenCommands[$cmdId] = $true
-        if ([string]::IsNullOrWhiteSpace([string](Get-MizoPluginProp $cmd 'entryFunction' ''))) {
+        $entryFunction = [string](Get-MizoPluginProp $cmd 'entryFunction' '')
+        if ([string]::IsNullOrWhiteSpace($entryFunction)) {
             $problems += ('أمر بلا entryFunction: ' + $cmdId)
+        } elseif ($entryFunction -notmatch '^[A-Za-z][A-Za-z0-9]*-[A-Za-z0-9][A-Za-z0-9-]*$') {
+            $problems += ('entryFunction لازم يكون اسم دالة Verb-Noun: ' + $entryFunction)
+        } elseif ($script:MizoForbiddenEntryFunctions -contains $entryFunction) {
+            $problems += ('entryFunction ممنوعة (أمر مضيف عام): ' + $entryFunction)
         }
         foreach ($perm in @(Get-MizoPluginProp $cmd 'requiredPermissions' @())) {
             if ($permissions -notcontains [string]$perm) {
@@ -138,14 +244,29 @@ function Test-MizoPluginManifest {
             }
         }
     }
-    if ($PluginDir) {
-        $entry = [string](Get-MizoPluginProp $Manifest 'entryModule' '')
-        if ($entry -and -not (Test-Path -LiteralPath (Join-Path $PluginDir $entry))) {
-            $problems += ('ملف الدخول مش موجود: ' + $entry)
+    # The plugin is a self-contained package: its code, icon and UI live
+    # inside its own folder, so removing the folder removes the plugin.
+    foreach ($pathField in @('entryModule', 'icon')) {
+        $rel = [string](Get-MizoPluginProp $Manifest $pathField '')
+        if ($rel -and -not (Test-MizoPluginPathInside -RelativePath $rel)) {
+            $problems += ($pathField + ' لازم يفضل جوه مجلد الإضافة (ممنوع مسار مطلق أو .. للخارج): ' + $rel)
         }
-        $icon = [string](Get-MizoPluginProp $Manifest 'icon' '')
-        if ($icon -and -not (Test-Path -LiteralPath (Join-Path $PluginDir $icon))) {
-            $problems += ('ملف الأيقونة مش موجود: ' + $icon)
+    }
+    $uiEntry = [string](Get-MizoPluginProp (Get-MizoPluginProp $Manifest 'ui' $null) 'entry' '')
+    if ($uiEntry -and -not (Test-MizoPluginPathInside -RelativePath $uiEntry)) {
+        $problems += ('ui.entry لازم يفضل جوه مجلد الإضافة: ' + $uiEntry)
+    }
+    if ($PluginDir) {
+        foreach ($pathField in @('entryModule', 'icon')) {
+            $rel = [string](Get-MizoPluginProp $Manifest $pathField '')
+            if ($rel -and (Test-MizoPluginPathInside -RelativePath $rel) -and
+                -not (Test-Path -LiteralPath (Join-Path $PluginDir $rel))) {
+                $problems += ('ملف ' + $pathField + ' مش موجود جوه مجلد الإضافة: ' + $rel)
+            }
+        }
+        if ($uiEntry -and (Test-MizoPluginPathInside -RelativePath $uiEntry) -and
+            -not (Test-Path -LiteralPath (Join-Path $PluginDir $uiEntry))) {
+            $problems += ('ملف ui.entry مش موجود جوه مجلد الإضافة: ' + $uiEntry)
         }
     }
     return [PSCustomObject]@{ Valid = ($problems.Count -eq 0); Problems = $problems }
@@ -223,20 +344,50 @@ function Get-MizoPluginCatalog {
             $granted = @(Get-MizoPluginProp $state 'grantedPermissions' @())
             $enabled = [bool](Get-MizoPluginProp $state 'enabled' $false)
         }
+        if ($id -ne $dir.Name) {
+            $problems += ('id الإضافة لازم يكون اسم مجلدها بالضبط: ' + $id + ' != ' + $dir.Name)
+        }
         $manifestPerms = @($manifest.permissions | ForEach-Object { [string]$_ } | Sort-Object)
-        $grantedSorted = @($granted | ForEach-Object { [string]$_ } | Sort-Object)
-        $permissionsGranted = (($manifestPerms -join ',') -eq ($grantedSorted -join ',')) -and
-            ([string](Get-MizoPluginProp $state 'grantedForVersion' '') -eq [string]$manifest.version)
+        $grantedForVersion = ([string](Get-MizoPluginProp $state 'grantedForVersion' '') -eq
+            [string]$manifest.version)
+        # Only grants for THIS version count, and only permissions the
+        # manifest still declares. A partial grant is a real grant: the
+        # plugin is enabled for the commands those permissions cover.
+        $grantedSorted = @()
+        if ($grantedForVersion) {
+            $grantedSorted = @($granted | ForEach-Object { [string]$_ } |
+                Where-Object { $manifestPerms -contains $_ } | Sort-Object -Unique)
+        }
+        $missingPerms = @($manifestPerms | Where-Object { $grantedSorted -notcontains $_ })
+        $permissionsGranted = ($missingPerms.Count -eq 0)
         $catalog += [PSCustomObject]@{
             Id = $id; Name = [string]$manifest.name; Icon = [string]$manifest.icon
             Description = [string]$manifest.description; Version = [string]$manifest.version
             Category = [string]$manifest.category
             Permissions = $manifestPerms; GrantedPermissions = $grantedSorted
+            MissingPermissions = $missingPerms
             PermissionsGranted = [bool]$permissionsGranted
-            Enabled = [bool]($enabled -and $permissionsGranted -and $problems.Count -eq 0)
+            PartiallyGranted = [bool]($grantedSorted.Count -gt 0 -and -not $permissionsGranted)
+            Enabled = [bool]($enabled -and $grantedSorted.Count -gt 0 -and $problems.Count -eq 0)
+            RegistryEnabled = [bool]$enabled
             Valid = ($problems.Count -eq 0); Problems = $problems
             PluginDir = $dir.FullName; Manifest = $manifest
             DeferredVersion = [string](Get-MizoPluginProp $state 'deferredVersion' '')
+        }
+    }
+    # Duplicate ids: two folders declaring the same id are BOTH invalid
+    # and disabled - the host never guesses which one a command means.
+    $idCounts = @{}
+    foreach ($entry in $catalog) {
+        if ($idCounts.ContainsKey($entry.Id)) { $idCounts[$entry.Id]++ }
+        else { $idCounts[$entry.Id] = 1 }
+    }
+    foreach ($entry in $catalog) {
+        if ($idCounts[$entry.Id] -gt 1) {
+            $entry.Problems = @($entry.Problems) +
+                ('معرف إضافة مكرر في أكثر من مجلد: ' + $entry.Id)
+            $entry.Valid = $false
+            $entry.Enabled = $false
         }
     }
     return @($catalog | Sort-Object Category, Name)
@@ -330,8 +481,13 @@ function Register-MizoPluginApprovalConsumed {
 function Grant-MizoPluginPermissions {
     <#
     .SYNOPSIS
-        Records the user's approval of exactly this plugin version's
-        permissions and enables the plugin. No approval = no grant.
+        Records the user's approval of a permission set for this plugin
+        version. The approved set may be a PARTIAL subset of the manifest
+        permissions (e.g. device.read without report.export.local); only
+        the approved permissions are granted, and granting more later
+        (same version) adds to the grant. First grant enables the plugin;
+        a later grant preserves the user's enabled/disabled choice.
+        No approval = no grant.
     #>
     [CmdletBinding()]
     param(
@@ -341,44 +497,81 @@ function Grant-MizoPluginPermissions {
         [string]$RegistryPath, [string]$LogRoot
     )
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
-    $plugin = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
-        Where-Object { $_.Id -eq $PluginId }) | Select-Object -First 1
-    if ($null -eq $plugin) {
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
+    $matches = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
+        Where-Object { $_.Id -eq $PluginId })
+    if ($matches.Count -eq 0) {
         return [PSCustomObject]@{ Success = $false; Error = 'الإضافة مش موجودة: ' + $PluginId }
     }
+    if ($matches.Count -gt 1) {
+        return [PSCustomObject]@{ Success = $false; Error = 'معرف إضافة مكرر في أكثر من مجلد: ' + $PluginId }
+    }
+    $plugin = $matches[0]
     if (-not $plugin.Valid) {
         return [PSCustomObject]@{ Success = $false; Error = 'تعريف الإضافة غير صالح: ' + ($plugin.Problems -join '؛ ') }
     }
+    $approvedPerms = @(@(Get-MizoPluginProp $Approval 'Permissions' @()) |
+        ForEach-Object { [string]$_ } | Sort-Object -Unique)
+    if ($approvedPerms.Count -eq 0) {
+        return [PSCustomObject]@{ Success = $false; Error = 'الموافقة مش محددة أي صلاحية للمنح.' }
+    }
+    $undeclared = @($approvedPerms | Where-Object { $plugin.Permissions -notcontains $_ })
+    if ($undeclared.Count -gt 0) {
+        return [PSCustomObject]@{
+            Success = $false
+            Error = 'الموافقة بتمنح صلاحيات مش معلنة في الإضافة: ' + ($undeclared -join '، ')
+        }
+    }
     $check = Test-MizoPluginApproval -Approval $Approval -PluginId $PluginId `
-        -Version $plugin.Version -Permissions $plugin.Permissions
+        -Version $plugin.Version -Permissions $approvedPerms
     if (-not $check.Valid) {
         return [PSCustomObject]@{ Success = $false; Error = $check.Reason }
     }
     Register-MizoPluginApprovalConsumed -Approval $Approval
     $registry = Get-MizoPluginRegistry -RegistryPath $RegistryPath
+    $existing = $null
+    if ($registry.plugins.PSObject.Properties[$PluginId]) {
+        $existing = $registry.plugins.$PluginId
+    }
+    $grantedNow = $approvedPerms
+    $enabledNow = $true
+    if ($null -ne $existing -and
+        [string](Get-MizoPluginProp $existing 'grantedForVersion' '') -eq $plugin.Version) {
+        $grantedNow = @(@(Get-MizoPluginProp $existing 'grantedPermissions' @()) +
+            $approvedPerms | ForEach-Object { [string]$_ } |
+            Where-Object { $plugin.Permissions -contains $_ } | Sort-Object -Unique)
+        # A later grant never re-enables what the user disabled.
+        $enabledNow = [bool](Get-MizoPluginProp $existing 'enabled' $false)
+    }
     $entry = [PSCustomObject]@{
-        enabled = $true
-        grantedPermissions = @($plugin.Permissions)
+        enabled = $enabledNow
+        grantedPermissions = @($grantedNow)
         grantedForVersion = $plugin.Version
         grantedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
         deferredVersion = $plugin.DeferredVersion
     }
-    if ($registry.plugins.PSObject.Properties[$PluginId]) {
+    if ($null -ne $existing) {
         $registry.plugins.$PluginId = $entry
     } else {
         $registry.plugins | Add-Member -NotePropertyName $PluginId -NotePropertyValue $entry
     }
     Save-MizoPluginRegistry -Registry $registry -RegistryPath $RegistryPath
     Write-MizoPluginLog -PluginId $PluginId -LogRoot $LogRoot `
-        -Text ('PERMISSIONS granted v' + $plugin.Version + ': ' + ($plugin.Permissions -join ','))
-    return [PSCustomObject]@{ Success = $true; Error = ''; PluginId = $PluginId; Enabled = $true }
+        -Text ('PERMISSIONS granted v' + $plugin.Version + ': ' + ($approvedPerms -join ',') +
+               ' (total granted: ' + ($grantedNow -join ',') + ')')
+    return [PSCustomObject]@{
+        Success = $true; Error = ''; PluginId = $PluginId; Enabled = $enabledNow
+        GrantedPermissions = @($grantedNow)
+        MissingPermissions = @($plugin.Permissions | Where-Object { $grantedNow -notcontains $_ })
+    }
 }
 
 function Set-MizoPluginEnabled {
     <#
     .SYNOPSIS
-        Disable always works. Enable works only when the manifest's exact
-        permissions were already granted for this version.
+        Disable always works. Enable works when at least one permission
+        was granted for this version (partial grants enable only the
+        commands those permissions cover).
     #>
     [CmdletBinding()]
     param(
@@ -388,15 +581,20 @@ function Set-MizoPluginEnabled {
         [string]$RegistryPath, [string]$LogRoot
     )
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
-    $plugin = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
-        Where-Object { $_.Id -eq $PluginId }) | Select-Object -First 1
-    if ($null -eq $plugin) {
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
+    $matches = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
+        Where-Object { $_.Id -eq $PluginId })
+    if ($matches.Count -eq 0) {
         return [PSCustomObject]@{ Success = $false; Error = 'الإضافة مش موجودة: ' + $PluginId }
     }
-    if ($Enabled -and -not $plugin.PermissionsGranted) {
+    if ($matches.Count -gt 1) {
+        return [PSCustomObject]@{ Success = $false; Error = 'معرف إضافة مكرر في أكثر من مجلد: ' + $PluginId }
+    }
+    $plugin = $matches[0]
+    if ($Enabled -and @($plugin.GrantedPermissions).Count -eq 0) {
         return [PSCustomObject]@{
             Success = $false
-            Error = 'لازم موافقة على صلاحيات الإضافة دي بعينها الأول: ' + ($plugin.Permissions -join '، ')
+            Error = 'لازم موافقة على صلاحيات الإضافة دي بعينها الأول (ممكن جزئياً): ' + ($plugin.Permissions -join '، ')
         }
     }
     $registry = Get-MizoPluginRegistry -RegistryPath $RegistryPath
@@ -427,11 +625,16 @@ function Remove-MizoPlugin {
         [string]$RegistryPath, [string]$LogRoot
     )
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
-    $plugin = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
-        Where-Object { $_.Id -eq $PluginId }) | Select-Object -First 1
-    if ($null -eq $plugin) {
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
+    $matches = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
+        Where-Object { $_.Id -eq $PluginId })
+    if ($matches.Count -eq 0) {
         return [PSCustomObject]@{ Success = $false; Error = 'الإضافة مش موجودة: ' + $PluginId }
     }
+    if ($matches.Count -gt 1) {
+        return [PSCustomObject]@{ Success = $false; Error = 'معرف إضافة مكرر في أكثر من مجلد: ' + $PluginId }
+    }
+    $plugin = $matches[0]
     if ($RemoveFiles) {
         if ($null -eq $Approval) {
             return [PSCustomObject]@{ Success = $false; Error = 'حذف ملفات الإضافة محتاج موافقة مرتبطة بيها وبمسارها.' }
@@ -477,6 +680,17 @@ function Invoke-MizoPluginCommand {
         other plugins are unaffected.
     .PARAMETER Arguments
         Hashtable splatted as named parameters to the entry function.
+        IncludeSensitiveIdentifiers=$true is refused unless -Approval is
+        a bound 'sensitive-identifiers' approval for this command (or a
+        'report-export' approval whose snapshot binds sensitive=1).
+    .PARAMETER Approval
+        Bound approval object (New-MizoPluginApproval) for sensitive
+        identifiers and/or local report export. A command requiring
+        report.export.local additionally needs Arguments.Path and an
+        approval with Purpose 'report-export', Permissions = the
+        command's requiredPermissions, and Snapshot =
+        Get-MizoPluginExportSnapshot for the exact chosen path/flags.
+        Single-use: consumed by the invocation attempt.
     #>
     [CmdletBinding()]
     param(
@@ -484,18 +698,23 @@ function Invoke-MizoPluginCommand {
         [Parameter(Mandatory = $true)][string]$PluginId,
         [Parameter(Mandatory = $true)][string]$CommandId,
         [hashtable]$Arguments = @{},
+        $Approval,
         [string]$RegistryPath, [string]$LogRoot
     )
     $started = Get-Date
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
     $result = [PSCustomObject]@{
         Success = $false; PluginId = $PluginId; CommandId = $CommandId
         Output = $null; Error = ''; DurationMs = 0
     }
     try {
         if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
-        $plugin = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
-            Where-Object { $_.Id -eq $PluginId }) | Select-Object -First 1
-        if ($null -eq $plugin) { throw ('الإضافة مش موجودة: ' + $PluginId) }
+        $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
+        $matches = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot -RegistryPath $RegistryPath |
+            Where-Object { $_.Id -eq $PluginId })
+        if ($matches.Count -eq 0) { throw ('الإضافة مش موجودة: ' + $PluginId) }
+        if ($matches.Count -gt 1) { throw ('معرف إضافة مكرر في أكثر من مجلد: ' + $PluginId) }
+        $plugin = $matches[0]
         if (-not $plugin.Valid) { throw ('تعريف الإضافة غير صالح: ' + ($plugin.Problems -join '؛ ')) }
         if (-not $plugin.Enabled) {
             throw 'الإضافة معطلة أو صلاحياتها مش ممنوحة بالموافقة المرتبطة.'
@@ -503,18 +722,80 @@ function Invoke-MizoPluginCommand {
         $command = @($plugin.Manifest.commands | Where-Object { $_.id -eq $CommandId }) |
             Select-Object -First 1
         if ($null -eq $command) { throw ('أمر غير معلن في الإضافة: ' + $CommandId) }
-        foreach ($perm in @(Get-MizoPluginProp $command 'requiredPermissions' @())) {
-            if ($plugin.GrantedPermissions -notcontains [string]$perm) {
+        $requiredPerms = @(@(Get-MizoPluginProp $command 'requiredPermissions' @()) |
+            ForEach-Object { [string]$_ })
+        foreach ($perm in $requiredPerms) {
+            if ($plugin.GrantedPermissions -notcontains $perm) {
                 throw ('الصلاحية دي مش ممنوحة للإضافة: ' + $perm)
             }
         }
-        $entryPath = Join-Path $plugin.PluginDir ([string]$plugin.Manifest.entryModule)
-        Import-Module $entryPath -Force -ErrorAction Stop
-        $entryFunction = [string]$command.entryFunction
-        if (-not (Get-Command $entryFunction -ErrorAction SilentlyContinue)) {
-            throw ('دالة الدخول مش موجودة في وحدة الإضافة: ' + $entryFunction)
+        $invokeArgs = @{}
+        foreach ($key in @($Arguments.Keys)) { $invokeArgs[$key] = $Arguments[$key] }
+        $truthy = {
+            param($Value)
+            return ($Value -eq $true -or $Value -eq 1 -or
+                ([string]$Value).ToLowerInvariant() -eq 'true')
         }
-        $result.Output = & $entryFunction @Arguments
+        $wantsSensitive = ($invokeArgs.ContainsKey('IncludeSensitiveIdentifiers') -and
+            (& $truthy $invokeArgs['IncludeSensitiveIdentifiers']))
+        $isExport = ($requiredPerms -contains 'report.export.local')
+        if ($isExport) {
+            $exportPath = [string]$invokeArgs['Path']
+            if ([string]::IsNullOrWhiteSpace($exportPath)) {
+                throw 'تصدير التقرير محتاج مسار يختاره المستخدم وموافقة مرتبطة بيه بالضبط.'
+            }
+            if ($null -eq $Approval) {
+                throw 'تصدير التقرير محتاج موافقة مرتبطة بالمسار المختار، مش أي Path حر.'
+            }
+            $snapshot = Get-MizoPluginExportSnapshot -Path $exportPath `
+                -IncludeSensitiveIdentifiers:$wantsSensitive `
+                -OverwriteExisting:($invokeArgs.ContainsKey('OverwriteExisting') -and
+                    (& $truthy $invokeArgs['OverwriteExisting']))
+            $check = Test-MizoPluginApproval -Approval $Approval -PluginId $PluginId `
+                -Version $plugin.Version -Permissions $requiredPerms `
+                -Purpose 'report-export' -Snapshot $snapshot
+            if (-not $check.Valid) {
+                throw ('موافقة تصدير التقرير مش مطابقة للمسار/الاختيارات دي: ' + $check.Reason)
+            }
+            Register-MizoPluginApprovalConsumed -Approval $Approval
+        } elseif ($wantsSensitive) {
+            if ($null -eq $Approval) {
+                throw 'المعرفات الحساسة محتاجة موافقة مرتبطة صريحة، ومش بتتمرر من Arguments لوحدها.'
+            }
+            $check = Test-MizoPluginApproval -Approval $Approval -PluginId $PluginId `
+                -Version $plugin.Version -Permissions $requiredPerms `
+                -Purpose 'sensitive-identifiers' -Snapshot $CommandId
+            if (-not $check.Valid) {
+                throw ('موافقة المعرفات الحساسة مش مطابقة للأمر ده: ' + $check.Reason)
+            }
+            Register-MizoPluginApprovalConsumed -Approval $Approval
+        }
+        $entryModuleRel = [string]$plugin.Manifest.entryModule
+        if (-not (Test-MizoPluginPathInside -RelativePath $entryModuleRel)) {
+            throw ('entryModule لازم يفضل جوه مجلد الإضافة: ' + $entryModuleRel)
+        }
+        $entryPath = [IO.Path]::GetFullPath((Join-Path $plugin.PluginDir $entryModuleRel))
+        $entryFunction = [string]$command.entryFunction
+        if ($script:MizoForbiddenEntryFunctions -contains $entryFunction) {
+            throw ('دالة دخول ممنوعة (أمر مضيف عام): ' + $entryFunction)
+        }
+        $module = Import-Module $entryPath -Force -PassThru -ErrorAction Stop
+        if ($null -eq $module -or
+            -not $module.ExportedFunctions.ContainsKey($entryFunction)) {
+            throw ('دالة الدخول مش مصدّرة من وحدة الإضافة نفسها: ' + $entryFunction)
+        }
+        $commandInfo = $module.ExportedFunctions[$entryFunction]
+        $modulePath = ''
+        try { $modulePath = [IO.Path]::GetFullPath([string]$commandInfo.Module.Path) } catch { }
+        if ($modulePath.ToLowerInvariant() -ne $entryPath.ToLowerInvariant()) {
+            throw ('دالة الدخول مش من وحدة الإضافة نفسها: ' + $entryFunction)
+        }
+        $hostCommand = @(Get-Command $entryFunction -All -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandType -in @('Cmdlet', 'Application', 'ExternalScript') })
+        if ($hostCommand.Count -gt 0) {
+            throw ('دالة الدخول بتصطدم بأمر مضيف عام ومرفوضة: ' + $entryFunction)
+        }
+        $result.Output = & $commandInfo @invokeArgs
         $result.Success = $true
     } catch {
         $result.Error = $_.Exception.Message
@@ -629,6 +910,7 @@ function Set-MizoPluginUpdateDecision {
         [string]$RegistryPath, [string]$LogRoot
     )
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
     $registry = Get-MizoPluginRegistry -RegistryPath $RegistryPath
     if (-not $registry.plugins.PSObject.Properties[$PluginId]) {
         $registry.plugins | Add-Member -NotePropertyName $PluginId -NotePropertyValue ([PSCustomObject]@{
@@ -675,13 +957,20 @@ function Install-MizoPluginUpdate {
     .SYNOPSIS
         Installs one plugin package (new or update) after bound approval,
         SHA256 verification and signature verification, with backup of
-        the current plugin folder and rollback on failure. A permission
-        change leaves the plugin disabled until a NEW permission approval.
+        the current plugin folder and rollback on failure. The user's
+        enabled/disabled choice and already-granted permissions are
+        preserved; permissions ADDED by the update stay ungranted until
+        a NEW permission approval (RequiresNewApproval). Swap/rollback
+        never permanently delete: replaced/failed folders are moved to
+        .backups, and staging uses a fresh unique folder per attempt.
     .PARAMETER CatalogEntry
-        { id, version, permissions, sha256, signerThumbprint, zipUrl }
+        { id, version, permissions, sha256, signerThumbprint, zipUrl,
+          changeType, changes }
     .PARAMETER Approval
-        Purpose 'plugin-update', Snapshot = package SHA256, permissions =
-        the NEW permission set.
+        Purpose 'plugin-update', permissions = the NEW permission set,
+        Snapshot = Get-MizoPluginUpdateSnapshot -CatalogEntry (binds
+        package SHA256, signer thumbprint, download URL, change type
+        and the exact changes text shown to the user).
     .PARAMETER LocalZipPath
         Local package instead of downloading (test/offline).
     .PARAMETER SignatureVerifier
@@ -704,12 +993,28 @@ function Install-MizoPluginUpdate {
         BackupDir = $null; RequiresNewApproval = $false
     }
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { $RegistryPath = Join-Path $PluginsRoot 'registry.json' }
+    $LogRoot = Resolve-MizoPluginLogRoot -PluginsRoot $PluginsRoot -LogRoot $LogRoot
     $expectedHash = ([string](Get-MizoPluginProp $CatalogEntry 'sha256' '')).Trim().ToLowerInvariant()
     $newPerms = @(@(Get-MizoPluginProp $CatalogEntry 'permissions' @()) |
         ForEach-Object { [string]$_ } | Sort-Object)
+    if ([string]::IsNullOrWhiteSpace([string](Get-MizoPluginProp $CatalogEntry 'changes' ''))) {
+        $result.Error = 'الكتالوج مش موضح إيه اللي اتغير (changes)، فالتثبيت اترفض.'
+        return $result
+    }
+    if ([string]::IsNullOrWhiteSpace(
+            [string](Get-MizoPluginProp $CatalogEntry 'signerThumbprint' ''))) {
+        $result.Error = 'الكتالوج مش معلن بصمة موقّع، فالتثبيت اترفض.'
+        return $result
+    }
+    $installedMatches = @(Get-MizoPluginCatalog -PluginsRoot $PluginsRoot `
+        -RegistryPath $RegistryPath | Where-Object { $_.Id -eq $result.PluginId })
+    if ($installedMatches.Count -gt 1) {
+        $result.Error = 'معرف إضافة مكرر في أكثر من مجلد: ' + $result.PluginId
+        return $result
+    }
     $check = Test-MizoPluginApproval -Approval $Approval -PluginId $result.PluginId `
         -Version $result.Version -Permissions $newPerms -Purpose 'plugin-update' `
-        -Snapshot $expectedHash
+        -Snapshot (Get-MizoPluginUpdateSnapshot -CatalogEntry $CatalogEntry)
     if (-not $check.Valid) {
         $result.Error = $check.Reason
         return $result
@@ -719,22 +1024,29 @@ function Install-MizoPluginUpdate {
         return $result
     }
     $zipUrl = [string](Get-MizoPluginProp $CatalogEntry 'zipUrl' '')
+    if (-not [string]::IsNullOrWhiteSpace($zipUrl) -and $zipUrl -notlike 'https://*') {
+        $result.Error = 'رابط حزمة الإضافة لازم يكون https.'
+        return $result
+    }
     if ([string]::IsNullOrWhiteSpace($LocalZipPath) -and $zipUrl -notlike 'https://*') {
         $result.Error = 'رابط حزمة الإضافة لازم يكون https.'
         return $result
     }
     Register-MizoPluginApprovalConsumed -Approval $Approval
 
+    $attempt = [Guid]::NewGuid().ToString('N')
     $workDir = Join-Path $PluginsRoot '.update-work'
-    $stagingDir = Join-Path $workDir ('staging-' + $result.PluginId + '-' + $result.Version)
-    $zipPath = Join-Path $workDir ($result.PluginId + '-' + $result.Version + '.zip')
+    $stagingDir = Join-Path $workDir ('staging-' + $result.PluginId + '-' +
+        $result.Version + '-' + $attempt)
+    $zipPath = Join-Path $workDir ($result.PluginId + '-' + $result.Version +
+        '-' + $attempt + '.zip')
     try {
         if (-not (Test-Path -LiteralPath $workDir)) {
             New-Item -ItemType Directory -Path $workDir -Force | Out-Null
         }
         $result.Stage = 'Download'
         if (-not [string]::IsNullOrWhiteSpace($LocalZipPath)) {
-            Copy-Item -LiteralPath $LocalZipPath -Destination $zipPath -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $LocalZipPath -Destination $zipPath -ErrorAction Stop
         } else {
             try {
                 [Net.ServicePointManager]::SecurityProtocol =
@@ -750,10 +1062,9 @@ function Install-MizoPluginUpdate {
             return $result
         }
         $result.Stage = 'Extract'
-        if (Test-Path -LiteralPath $stagingDir) {
-            Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction Stop
-        }
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $stagingDir -Force -ErrorAction Stop
+        # Fresh unique staging per attempt: nothing pre-existing is ever
+        # deleted to make room.
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $stagingDir -ErrorAction Stop
         # Package may wrap files in one top folder.
         $manifestFile = Join-Path $stagingDir 'plugin.json'
         if (-not (Test-Path -LiteralPath $manifestFile)) {
@@ -797,36 +1108,43 @@ function Install-MizoPluginUpdate {
         # Backup current plugin, then swap; roll back on any failure.
         $result.Stage = 'Backup'
         $targetDir = Join-Path $PluginsRoot $result.PluginId
+        $backupRoot = Join-Path $PluginsRoot '.backups'
+        if (-not (Test-Path -LiteralPath $backupRoot)) {
+            New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+        }
         $backupDir = $null
         if (Test-Path -LiteralPath $targetDir) {
             $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-            $backupRoot = Join-Path $PluginsRoot '.backups'
-            if (-not (Test-Path -LiteralPath $backupRoot)) {
-                New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
-            }
-            $backupDir = Join-Path $backupRoot ($result.PluginId + '-' + $stamp)
-            Copy-Item -LiteralPath $targetDir -Destination $backupDir -Recurse -Force -ErrorAction Stop
+            $backupDir = Join-Path $backupRoot ($result.PluginId + '-' + $stamp + '-' + $attempt)
+            Copy-Item -LiteralPath $targetDir -Destination $backupDir -Recurse -ErrorAction Stop
             $result.BackupDir = $backupDir
         }
         $result.Stage = 'Swap'
         try {
             if (Test-Path -LiteralPath $targetDir) {
-                Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction Stop
+                # Move the replaced folder aside into .backups - the swap
+                # never permanently deletes the previous version.
+                $replacedDir = Join-Path $backupRoot ($result.PluginId +
+                    '-replaced-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $attempt)
+                Move-Item -LiteralPath $targetDir -Destination $replacedDir -ErrorAction Stop
             }
-            Copy-Item -LiteralPath $stagingDir -Destination $targetDir -Recurse -Force -ErrorAction Stop
+            Move-Item -LiteralPath $stagingDir -Destination $targetDir -ErrorAction Stop
             $installedManifest = Get-Content -LiteralPath (Join-Path $targetDir 'plugin.json') `
                 -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ([string]$installedManifest.version -ne $result.Version) {
-                throw 'إصدار الإضافة بعد التبديل مش مطابق.'
+            if ([string]$installedManifest.version -ne $result.Version -or
+                [string]$installedManifest.id -ne $result.PluginId) {
+                throw 'إضافة/إصدار ما بعد التبديل مش مطابق.'
             }
         } catch {
             $swapError = $_.Exception.Message
             if ($backupDir -and (Test-Path -LiteralPath $backupDir)) {
                 try {
                     if (Test-Path -LiteralPath $targetDir) {
-                        Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction Stop
+                        $failedDir = Join-Path $backupRoot ($result.PluginId +
+                            '-failed-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $attempt)
+                        Move-Item -LiteralPath $targetDir -Destination $failedDir -ErrorAction Stop
                     }
-                    Copy-Item -LiteralPath $backupDir -Destination $targetDir -Recurse -Force -ErrorAction Stop
+                    Copy-Item -LiteralPath $backupDir -Destination $targetDir -Recurse -ErrorAction Stop
                     $result.Error = 'التثبيت فشل ورجعت للنسخة اللي قبلها: ' + $swapError
                     Write-MizoPluginLog -PluginId $result.PluginId -LogRoot $LogRoot -Text 'UPDATE rolled back'
                 } catch {
@@ -837,29 +1155,35 @@ function Install-MizoPluginUpdate {
             }
             return $result
         }
-        # Permission change => disabled until a NEW permission approval.
+        # Preserve the user's choices across the update: enabled stays as
+        # the user left it (an update NEVER re-enables a disabled plugin),
+        # already-granted permissions carry over, permissions the update
+        # ADDS stay ungranted until a new approval, and permissions it
+        # removes are dropped.
         $registry = Get-MizoPluginRegistry -RegistryPath $RegistryPath
         $state = $null
         if ($registry.plugins.PSObject.Properties[$result.PluginId]) {
             $state = $registry.plugins.$result.PluginId
         }
         $grantedBefore = @()
-        if ($null -ne $state) { $grantedBefore = @(Get-MizoPluginProp $state 'grantedPermissions' @()) }
-        $permsUnchanged = ((@($grantedBefore | Sort-Object) -join ',') -eq ($newPerms -join ','))
+        $wasEnabled = $false
+        if ($null -ne $state) {
+            $grantedBefore = @(@(Get-MizoPluginProp $state 'grantedPermissions' @()) |
+                ForEach-Object { [string]$_ })
+            $wasEnabled = [bool](Get-MizoPluginProp $state 'enabled' $false)
+        }
         if ($null -eq $state) {
             $state = [PSCustomObject]@{
                 enabled = $false; grantedPermissions = @(); grantedForVersion = ''; deferredVersion = '' }
             $registry.plugins | Add-Member -NotePropertyName $result.PluginId -NotePropertyValue $state
         }
-        if ($permsUnchanged -and @($grantedBefore).Count -gt 0) {
-            $state.grantedForVersion = $result.Version
-            $state.enabled = $true
-        } else {
-            $state.enabled = $false
-            $state.grantedPermissions = @()
-            $state.grantedForVersion = ''
-            $result.RequiresNewApproval = $true
-        }
+        $keptGrants = @($grantedBefore | Where-Object { $newPerms -contains $_ } |
+            Sort-Object -Unique)
+        $addedPerms = @($newPerms | Where-Object { $grantedBefore -notcontains $_ })
+        $state.grantedPermissions = @($keptGrants)
+        $state.grantedForVersion = $result.Version
+        $state.enabled = [bool]($wasEnabled -and $keptGrants.Count -gt 0)
+        $result.RequiresNewApproval = ($addedPerms.Count -gt 0)
         $state.deferredVersion = ''
         Save-MizoPluginRegistry -Registry $registry -RegistryPath $RegistryPath
         $result.Stage = 'Installed'
@@ -909,13 +1233,16 @@ function Invoke-MizoAssistantCommand {
         Executes an assistant command by id or Arabic phrase, returning
         structured output. Device commands run through the device-info
         plugin (enabled + granted permissions required). Nothing is sent
-        to the internet.
+        to the internet. Sensitive identifiers are never passed through
+        from Arguments alone: IncludeSensitiveIdentifiers requires the
+        bound -Approval object (see Invoke-MizoPluginCommand).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$Command,
         [Parameter(Mandatory = $true)][string]$PluginsRoot,
         [hashtable]$Arguments = @{},
+        $Approval,
         [string]$RegistryPath, [string]$LogRoot
     )
     $known = @(Get-MizoAssistantCommands)
@@ -931,10 +1258,22 @@ function Invoke-MizoAssistantCommand {
     $invokeDevice = {
         param([string]$CommandId, [hashtable]$CmdArgs)
         return (Invoke-MizoPluginCommand -PluginsRoot $PluginsRoot -PluginId 'device-info' `
-            -CommandId $CommandId -Arguments $CmdArgs -RegistryPath $RegistryPath -LogRoot $LogRoot)
+            -CommandId $CommandId -Arguments $CmdArgs -Approval $Approval `
+            -RegistryPath $RegistryPath -LogRoot $LogRoot)
     }
     switch ($match.Id) {
         'device.specs' {
+            $wantsSensitive = ($Arguments.ContainsKey('IncludeSensitiveIdentifiers') -and
+                ($Arguments['IncludeSensitiveIdentifiers'] -eq $true -or
+                 $Arguments['IncludeSensitiveIdentifiers'] -eq 1 -or
+                 ([string]$Arguments['IncludeSensitiveIdentifiers']).ToLowerInvariant() -eq 'true'))
+            if ($wantsSensitive -and $null -eq $Approval) {
+                return [PSCustomObject]@{
+                    Success = $false; CommandId = $match.Id
+                    Error = 'المعرفات الحساسة محتاجة موافقة مرتبطة صريحة، ومش بتتمرر من Arguments لوحدها.'
+                    Output = $null
+                }
+            }
             $r = & $invokeDevice 'device.scan' $Arguments
             return [PSCustomObject]@{ Success = $r.Success; CommandId = $match.Id; Error = $r.Error; Output = $r.Output }
         }
@@ -999,6 +1338,8 @@ function Invoke-MizoAssistantCommand {
 
 Export-ModuleMember -Function @(
     'Test-MizoPluginManifest',
+    'Get-MizoPluginExportSnapshot',
+    'Get-MizoPluginUpdateSnapshot',
     'Get-MizoPluginCatalog',
     'New-MizoPluginApproval',
     'Grant-MizoPluginPermissions',

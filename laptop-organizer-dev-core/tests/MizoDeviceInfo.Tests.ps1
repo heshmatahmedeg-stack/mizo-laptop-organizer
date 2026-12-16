@@ -9,7 +9,7 @@
 #>
 
 BeforeAll {
-    $modulePath = Join-Path $PSScriptRoot '..\device-info\MizoDeviceInfo.psm1'
+    $modulePath = Join-Path $PSScriptRoot '..\plugins\device-info\MizoDeviceInfo.psm1'
     Import-Module $modulePath -Force
 
     function New-FakeCimData {
@@ -211,5 +211,97 @@ Describe 'Report formatting and PDF structure' {
         $info = Get-MizoDeviceInfo -CimData (New-FakeCimData)
         $info.System.Model | Should -Be 'ExampleBook 15'
         $info.SensitiveIncluded | Should -BeFalse
+    }
+}
+
+Describe 'Missing readings, AdapterRAM cap, update dates (review 2)' {
+    It 'missing readings produce no strength, weakness or suitability claim' {
+        $info = ConvertTo-MizoDeviceInfo -CimData @{ Unavailable = @() }
+        $a = Get-MizoDeviceAnalysis -Info $info
+        @($a.Strengths).Count | Should -Be 0
+        @($a.Weaknesses).Count | Should -Be 0
+        @($a.SuitableFor).Count | Should -Be 0
+        @($a.Unknown).Count | Should -BeGreaterOrEqual 5
+        $info.Drivers.ProblemCount | Should -BeNullOrEmpty
+    }
+    It 'a GPU without a VRAM reading is unknown, not 0GB weakness' {
+        $data = New-FakeCimData
+        $data.VideoController = @([PSCustomObject]@{
+            Name = 'Example GPU'; AdapterRAM = $null; DriverVersion = '1'
+            DriverDate = ''; CurrentHorizontalResolution = 1920
+            CurrentVerticalResolution = 1080; CurrentRefreshRate = 60 })
+        $info = ConvertTo-MizoDeviceInfo -CimData $data
+        $info.Gpu[0].AdapterRamGB | Should -BeNullOrEmpty
+        $a = Get-MizoDeviceAnalysis -Info $info
+        ($a.Weaknesses.Text -join ' ') | Should -Not -BeLike '*ذاكرة كارت الشاشة صغيرة*'
+        ($a.Unknown -join ' ') | Should -BeLike '*ذاكرة كارت الشاشة غير مقروءة*'
+    }
+    It 'declares the AdapterRAM 4GB WMI cap instead of claiming exactly 4GB' {
+        $data = New-FakeCimData
+        $data.VideoController[0].AdapterRAM = 4294967295
+        $info = ConvertTo-MizoDeviceInfo -CimData $data
+        $info.Gpu[0].AdapterRamGB | Should -Be 4
+        $info.Gpu[0].AdapterRamCapped | Should -BeTrue
+        $info.Gpu[0].AdapterRamNote | Should -BeLike '*حد 4 جيجا*'
+        $a = Get-MizoDeviceAnalysis -Info $info
+        ($a.Weaknesses.Text -join ' ') | Should -Not -BeLike '*ذاكرة كارت الشاشة صغيرة*'
+        ($a.Strengths.Text -join ' ') | Should -Not -BeLike '*ذاكرة كارت شاشة كبيرة*'
+        ($a.SuitableFor.Text -join ' ') | Should -Not -BeLike '*ألعاب ثقيلة*'
+        ($a.Unknown -join ' ') | Should -BeLike '*حد قراءة WMI*'
+        $text = (@(Format-MizoDeviceReport -Info $info)) -join "`n"
+        $text | Should -BeLike '*على الأقل؛ حد قراءة WMI*'
+    }
+    It 'missing CPU core count is unknown, not a weakness' {
+        $data = New-FakeCimData
+        $data.Processor = @([PSCustomObject]@{
+            Name = 'Example CPU'; NumberOfCores = $null
+            NumberOfLogicalProcessors = $null; MaxClockSpeed = $null
+            CurrentClockSpeed = $null })
+        $a = Get-MizoDeviceAnalysis -Info (ConvertTo-MizoDeviceInfo -CimData $data)
+        ($a.Weaknesses.Text -join ' ') | Should -Not -BeLike '*أنوية قليلة*'
+        ($a.Unknown -join ' ') | Should -BeLike '*المعالج*'
+    }
+    It 'sorts Windows updates by actual date, not text' {
+        $data = New-FakeCimData
+        $data.QuickFix = @(
+            [PSCustomObject]@{ HotFixID = 'KB-SEP'; InstalledOn = '9/1/2026' }
+            [PSCustomObject]@{ HotFixID = 'KB-DEC'; InstalledOn = '12/10/2026' }
+            [PSCustomObject]@{ HotFixID = 'KB-NOV'; InstalledOn = '20261115000000.000000+000' }
+            [PSCustomObject]@{ HotFixID = 'KB-UNKNOWN'; InstalledOn = 'not-a-date' }
+        )
+        $info = ConvertTo-MizoDeviceInfo -CimData $data
+        $info.Windows.LastUpdate.Id | Should -Be 'KB-DEC'
+        $info.Windows.LastUpdate.InstalledOnDate | Should -Be '2026-12-10'
+        $info.Windows.UpdateCount | Should -Be 4
+    }
+    It 'wraps long PDF lines to the page width and splits long words' {
+        InModuleScope MizoDeviceInfo {
+            $measure = { param([string]$Text) return ($Text.Length * 10) }
+            $wrapped = @(Split-MizoPdfLine -MaxWidth 100 -Measure $measure `
+                -Text 'one two three four five six seven eight nine ten')
+            $wrapped.Count | Should -BeGreaterThan 1
+            foreach ($line in $wrapped) {
+                ($line.Length * 10) | Should -BeLessOrEqual 100
+            }
+            ($wrapped -join ' ') | Should -Be 'one two three four five six seven eight nine ten'
+            $split = @(Split-MizoPdfLine -MaxWidth 50 -Measure $measure `
+                -Text 'abcdefghijklmnopqrstuvwxyz')
+            $split.Count | Should -BeGreaterThan 1
+            foreach ($line in $split) {
+                ($line.Length * 10) | Should -BeLessOrEqual 50
+            }
+            ($split -join '') | Should -Be 'abcdefghijklmnopqrstuvwxyz'
+            @(Split-MizoPdfLine -Text '' -MaxWidth 50 -Measure $measure) |
+                Should -Be @('')
+        }
+    }
+    It 'PDF export refuses to overwrite an existing file by default' {
+        $info = ConvertTo-MizoDeviceInfo -CimData (New-FakeCimData)
+        $path = Join-Path $TestDrive 'existing-report.pdf'
+        Set-Content -LiteralPath $path -Value 'original' -Encoding UTF8
+        $r = Export-MizoDeviceReportPdf -Info $info -Path $path
+        $r.Success | Should -BeFalse
+        $r.Error | Should -BeLike '*مش هكتب فوقه*'
+        (Get-Content -LiteralPath $path -Raw).Trim() | Should -Be 'original'
     }
 }

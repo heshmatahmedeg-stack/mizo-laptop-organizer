@@ -953,3 +953,49 @@ Describe 'Update approval binding' {
         $check.CurrentVersion | Should -Be ''
     }
 }
+
+Describe 'SUBST drive guard (independent review 2)' {
+    It 'resolves a SUBST letter to its real system target before judging' {
+        Mock -ModuleName MizoOrganizer.Core Get-MizoSubstDrives {
+            return @{ 'X' = 'C:\Windows' }
+        }
+        Test-MizoProtectedPath 'X:\System32\drivers' | Should -BeTrue
+        Test-MizoProtectedPath 'X:\' | Should -BeTrue
+        Test-MizoProtectedPath 'x:/System32' | Should -BeTrue
+    }
+    It 'follows SUBST chains and refuses cycles' {
+        Mock -ModuleName MizoOrganizer.Core Get-MizoSubstDrives {
+            return @{ 'Z' = 'Y:\System32'; 'Y' = 'C:\Windows'
+                      'A' = 'B:\folder'; 'B' = 'A:\folder' }
+        }
+        Test-MizoProtectedPath 'Z:\drivers' | Should -BeTrue
+        Test-MizoProtectedPath 'A:\file.txt' | Should -BeTrue
+    }
+    It 'allows a SUBST letter pointing at an ordinary user folder' {
+        Mock -ModuleName MizoOrganizer.Core Get-MizoSubstDrives {
+            return @{ 'Y' = 'C:\Users\Ahmed\Downloads' }
+        }
+        Test-MizoProtectedPath 'Y:\setup.zip' | Should -BeFalse
+    }
+    It 'never sends a system path reached through SUBST to the Recycle Bin' {
+        Mock -ModuleName MizoOrganizer.Core Get-MizoSubstDrives {
+            return @{ 'X' = 'C:\Windows' }
+        }
+        InModuleScope MizoOrganizer.Core {
+            Send-MizoToRecycleBin -Path 'X:\System32\drivers\etc\hosts' |
+                Should -BeFalse
+        }
+    }
+    It 'refuses a move destination that is a system folder through SUBST' {
+        Mock -ModuleName MizoOrganizer.Core Get-MizoSubstDrives {
+            return @{ 'X' = 'C:\Program Files' }
+        }
+        $srcDir = Join-Path $TestDrive ('subst-src-' + [Guid]::NewGuid().ToString('N'))
+        $file = Write-TestFile (Join-Path $srcDir 'a.txt') 100
+        $r = Invoke-MizoMoveVerified -Source $file -DestinationDir 'X:\Evil' `
+            -LogFile (Join-Path $TestDrive 'subst-log.txt')
+        $r.Success | Should -BeFalse
+        $r.Method | Should -Be 'Refused'
+        Test-Path -LiteralPath $file | Should -BeTrue
+    }
+}

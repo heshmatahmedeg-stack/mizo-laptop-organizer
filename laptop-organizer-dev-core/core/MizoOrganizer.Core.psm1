@@ -103,6 +103,8 @@ namespace MizoNative {
         public static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint QueryDosDeviceW(string lpDeviceName, StringBuilder lpTargetPath, uint ucchMax);
         [StructLayout(LayoutKind.Sequential)]
         public struct FileTime { public uint Low; public uint High; }
         [StructLayout(LayoutKind.Sequential)]
@@ -251,10 +253,22 @@ function ConvertTo-MizoCanonicalPath {
         $mapped = Join-Path $mapped $part
     }
     $full = $mapped
-    if (-not $NoReparseResolve) {
-        $full = Resolve-MizoReparsePath -FullPath $full
+    # A SUBST drive letter is an alias, not a place: resolve it to its real
+    # target BEFORE any judgement, in both the reparse-resolved and the
+    # lexical form, so X:\System32 with X: => C:\Windows is judged as the
+    # system path it really is. Junctions can point at a SUBST drive and a
+    # SUBST target can contain a junction, so alternate until stable.
+    for ($round = 0; $round -lt 4; $round++) {
+        $full = Resolve-MizoSubstPath -FullPath $full
         if ($null -eq $full) { return $null }
+        if ($NoReparseResolve) { break }
+        $resolved = Resolve-MizoReparsePath -FullPath $full
+        if ($null -eq $resolved) { return $null }
+        if ($resolved -eq $full) { break }
+        $full = $resolved
     }
+    $full = Resolve-MizoSubstPath -FullPath $full
+    if ($null -eq $full) { return $null }
     while ($full.Length -gt 3 -and $full.EndsWith('\')) { $full = $full.Substring(0, $full.Length - 1) }
     return $full
 }
@@ -291,8 +305,33 @@ function Test-MizoPathHasReparse {
 }
 
 function Get-MizoSubstDrives {
+    # Map of SUBST (DefineDosDevice alias) drive letter -> real target path.
+    # Primary source is QueryDosDevice (authoritative, no process spawn):
+    # a SUBST drive reports \??\<real path>, a real volume reports
+    # \Device\HarddiskVolumeN and is NOT an alias. subst.exe parsing is
+    # the fallback when the native call is unavailable.
     $map = @{}
     if (-not (Test-MizoWindows)) { return $map }
+    if (Initialize-MizoNative) {
+        foreach ($code in 65..90) {
+            $letter = [string][char]$code
+            try {
+                $sb = New-Object Text.StringBuilder 32768
+                $len = [MizoNative.Paths]::QueryDosDeviceW(
+                    ($letter + ':'), $sb, [uint32]$sb.Capacity)
+                if ($len -eq 0) { continue }
+                $target = ($sb.ToString() -split "`0")[0]
+                if (-not $target.StartsWith('\??\')) { continue }
+                $rest = $target.Substring(4)
+                if ($rest.StartsWith('UNC\')) {
+                    $map[$letter] = '\\' + $rest.Substring(4)
+                } elseif ($rest -match '^[A-Za-z]:\\') {
+                    $map[$letter] = $rest
+                }
+            } catch { }
+        }
+        return $map
+    }
     try {
         foreach ($line in @(& subst.exe 2>$null)) {
             if ($line -match '^([A-Za-z]):\\:\s*=>\s*(.+)$') {
@@ -301,6 +340,43 @@ function Get-MizoSubstDrives {
         }
     } catch { }
     return $map
+}
+
+function Resolve-MizoSubstPath {
+    # Replaces a SUBST drive letter with its real target, following chains
+    # (X: => Y:\folder, Y: => C:\Windows). Returns the path unchanged when
+    # its drive is not a SUBST alias, and $null when the alias is cyclic or
+    # its target is ambiguous (drive-relative, rooted without a drive,
+    # alternate data stream) - unknown means unsafe, never "allowed".
+    param([Parameter(Mandatory = $true)][string]$FullPath)
+    $current = $FullPath
+    $visited = @{}
+    for ($hop = 0; $hop -lt 16; $hop++) {
+        if ($current -notmatch '^([A-Za-z]):\\') { return $current }
+        $letter = $Matches[1].ToUpperInvariant()
+        $subst = Get-MizoSubstDrives
+        if (-not $subst.ContainsKey($letter)) { return $current }
+        if ($visited.ContainsKey($letter)) { return $null }
+        $visited[$letter] = $true
+        $target = ([string]$subst[$letter]).Trim().Trim('"').Replace('/', '\')
+        if ($target.StartsWith('\??\UNC\')) { $target = '\\' + $target.Substring(8) }
+        elseif ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
+        elseif ($target.StartsWith('\\?\UNC\')) { $target = '\\' + $target.Substring(8) }
+        elseif ($target.StartsWith('\\?\')) { $target = $target.Substring(4) }
+        if ($target -match '^[A-Za-z]:[^\\]') { return $null }
+        if ($target -match '^\\[^\\]') { return $null }
+        $afterDrive = $target
+        if ($target -match '^[A-Za-z]:\\') { $afterDrive = $target.Substring(2) }
+        if ($afterDrive.Contains(':')) { return $null }
+        if (-not [IO.Path]::IsPathRooted($target)) { return $null }
+        $remainder = $current.Substring(3)
+        $joined = $target
+        if (-not [string]::IsNullOrEmpty($remainder)) {
+            $joined = Join-Path $target $remainder
+        }
+        try { $current = [IO.Path]::GetFullPath($joined) } catch { return $null }
+    }
+    return $null
 }
 
 function Get-MizoVolumeKey {
@@ -349,11 +425,15 @@ function Test-MizoCrossVolume {
     }
     $subst = Get-MizoSubstDrives
     foreach ($p in @($Source, $DestinationDir)) {
-        $canonical = ConvertTo-MizoCanonicalPath -Path $p -NoReparseResolve
-        if ($null -eq $canonical) { return $true }
-        if ($canonical -match '^([A-Za-z]):' -and $subst.ContainsKey($Matches[1].ToUpperInvariant())) {
+        # Raw letter on purpose: canonicalisation resolves a SUBST alias to
+        # its real target, which would hide that an alias was involved.
+        $raw = $p.Trim().Trim('"').Replace('/', '\')
+        if ($raw -match '^([A-Za-z]):\\' -and
+            $subst.ContainsKey($Matches[1].ToUpperInvariant())) {
             return $true
         }
+        $canonical = ConvertTo-MizoCanonicalPath -Path $p -NoReparseResolve
+        if ($null -eq $canonical) { return $true }
     }
     $srcKey = Get-MizoVolumeKey -Path $Source
     $dstKey = Get-MizoVolumeKey -Path $DestinationDir
@@ -750,8 +830,9 @@ function Test-MizoProtectedPath {
     .NOTES
         Safety: the path is canonicalised first (relative and drive-relative
         forms, C:Windows, %SystemRoot%, 8.3 short names like PROGRA~1,
-        trailing dots/spaces, \\?\ prefixes, .. segments, and
-        junction/symlink ancestors resolved to their real target), then
+        trailing dots/spaces, \\?\ prefixes, .. segments, SUBST drive
+        letters resolved to their real target, and junction/symlink
+        ancestors resolved to their real target), then
         refused when it is a drive/share root, sits under the real
         SystemRoot/ProgramFiles/ProgramData, or contains a protected
         component (Windows, Program Files, Program Files (x86),
