@@ -1,0 +1,44 @@
+{
+  "simulatedAt": "2026-12-16T22:17:27",
+  "host": "linux (no pwsh available)",
+  "steps": [
+    {
+      "step": "install fixture",
+      "version": "3.1.2"
+    },
+    {
+      "step": "build package + manifest",
+      "zip": "mizo-organizer-3.1.2.zip",
+      "sha256": "fb2d47c1d73eed40e995526dce995a40e165b188008b188da1082d8e26d8520c",
+      "zipBytes": 26905
+    },
+    {
+      "step": "verify sha256 (clean)",
+      "match": true
+    },
+    {
+      "step": "verify sha256 (tampered)",
+      "match": false,
+      "expected": false
+    },
+    {
+      "step": "extract + validate staging",
+      "zipTestBadFile": null,
+      "requiredPresent": true,
+      "stagedVersion": "3.1.2",
+      "versionMatch": true
+    },
+    {
+      "step": "backup + swap app only",
+      "backupDir": "install/backup/app-3.1.2-20261216-221727",
+      "installedVersion": "3.1.2",
+      "settingsUntouched": true
+    },
+    {
+      "step": "simulated failure + rollback",
+      "versionAfterRollback": "3.1.2",
+      "ok": true
+    }
+  ],
+  "allOk": true
+}
