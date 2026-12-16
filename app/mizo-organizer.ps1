@@ -1,0 +1,1526 @@
+﻿param([switch]$AutoScan, [switch]$HiddenLaunch)
+# v3.1.2: if this file was started directly from a console (old shortcut or by
+# hand), hand over to the wscript opener first so no black console window stays
+# on screen (Windows Terminal ignores -WindowStyle Hidden). The normal path is
+# open-organizer.vbs -> launcher.ps1 -> here, always with -HiddenLaunch.
+if (-not $HiddenLaunch -and $env:MIZO_NO_HIDDEN_RELAUNCH -ne '1') {
+    try {
+        $guardVbs = Join-Path $PSScriptRoot 'open-organizer.vbs'
+        $guardWscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        if ((Test-Path -LiteralPath $guardVbs) -and (Test-Path -LiteralPath $guardWscript)) {
+            $guardArgs = @(('"' + $guardVbs + '"'))
+            if ($AutoScan) { $guardArgs += '-AutoScan' }
+            Start-Process $guardWscript -ArgumentList $guardArgs -ErrorAction Stop
+            return
+        }
+    } catch { }
+}
+# Mizo Laptop Organizer v3 - modern interface, same safe logic as v2. Installable, updatable from the internet with user approval only.
+# Safe scan first: nothing deleted or moved without user choice and confirmation.
+# No silent update ever: check -> show notes -> user approves -> download -> verify SHA256 -> backup -> swap -> rollback on failure.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+# Hide the black PowerShell console: only the program window should ever show.
+try {
+    Add-Type -Name ConsoleWin -Namespace Mizo -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);'
+    [void][Mizo.ConsoleWin]::ShowWindow([Mizo.ConsoleWin]::GetConsoleWindow(), 0)
+} catch { }
+Add-Type -AssemblyName Microsoft.VisualBasic
+
+$ErrorActionPreference = 'SilentlyContinue'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+
+# --- Paths: program files and user data are separate; updates replace app\ only, never data\ ---
+$script:AppDir = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($script:AppDir)) { $script:AppDir = (Get-Location).Path }
+if ((Split-Path $script:AppDir -Leaf) -eq 'app') {
+    $script:InstallRoot = Split-Path $script:AppDir -Parent
+} else {
+    $script:InstallRoot = $script:AppDir
+}
+$script:DataDir = Join-Path $script:InstallRoot 'data'
+$script:AppBackupDir = Join-Path $script:InstallRoot 'backup'
+$script:UpdatesDir = Join-Path $script:DataDir 'updates'
+foreach ($d in @($script:DataDir, $script:AppBackupDir, $script:UpdatesDir)) {
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+}
+$script:StateDir = $script:DataDir
+$script:LogFile = Join-Path $script:DataDir 'mizo-organizer-log.txt'
+$script:SettingsFile = Join-Path $script:DataDir 'settings.json'
+$script:BackupRoot = Join-Path $env:USERPROFILE 'Mizo-Organizer-Backup'
+$script:Proposals = New-Object System.Collections.ArrayList
+
+$script:Version = '3.1.2'
+$versionFile = Join-Path $script:AppDir 'version.txt'
+if (Test-Path -LiteralPath $versionFile) {
+    $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
+    if ($v) { $script:Version = $v }
+}
+
+function Write-Log([string]$Text) {
+    $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $Text
+    Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8
+}
+function Format-Size([long]$Bytes) {
+    if ($Bytes -ge 1GB) { return ('{0:N2} جيجا' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N1} ميجا' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N0} كيلوبايت' -f ($Bytes / 1KB)) }
+    return ($Bytes.ToString() + ' بايت')
+}
+function Get-FolderSize([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return [long]0 }
+    $sum = [long]0
+    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $sum += $_.Length }
+    return $sum
+}
+function Test-ProtectedPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
+    $p = $Path.ToLowerInvariant()
+    $bad = @('\windows\', '\program files\', '\program files (x86)\', '\programdata\', '\system volume information\', '\$recycle.bin\')
+    foreach ($b in $bad) { if ($p.Contains($b)) { return $true } }
+    if ($p -match '^[a-z]:\\?$') { return $true }
+    return $false
+}
+function Send-ToRecycleBin([string]$Path) {
+    if (Test-ProtectedPath $Path) { return $false }
+    try {
+        if (Test-Path -LiteralPath $Path -PathType Container) {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+        } else {
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin')
+        }
+        return $true
+    } catch { return $false }
+}
+function Get-UniqueDest([string]$Dest) {
+    if (-not (Test-Path -LiteralPath $Dest)) { return $Dest }
+    $dir = Split-Path $Dest -Parent
+    $name = [IO.Path]::GetFileNameWithoutExtension($Dest)
+    $ext = [IO.Path]::GetExtension($Dest)
+    $i = 1
+    do { $candidate = Join-Path $dir ($name + ' (' + $i + ')' + $ext); $i++ } while (Test-Path -LiteralPath $candidate)
+    return $candidate
+}
+function Move-Safe([string]$Source, [string]$DestDir) {
+    if (Test-ProtectedPath $Source) { return $null }
+    if (-not (Test-Path -LiteralPath $Source)) { return $null }
+    if (-not (Test-Path -LiteralPath $DestDir)) { New-Item -ItemType Directory -Path $DestDir -Force | Out-Null }
+    $dest = Get-UniqueDest (Join-Path $DestDir (Split-Path $Source -Leaf))
+    try {
+        Move-Item -LiteralPath $Source -Destination $dest -ErrorAction Stop
+        Write-Log ('MOVE: ' + $Source + ' -> ' + $dest)
+        return $dest
+    } catch { return $null }
+}
+function Save-LastMove($Pairs) {
+    $file = Join-Path $script:StateDir 'last-move.json'
+    @($Pairs) | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $file -Encoding UTF8
+}
+
+# --- Settings live in data\ and are never touched by updates ---
+function Load-Settings {
+    $defaults = [PSCustomObject]@{
+        updateManifestUrl = ''
+        checkOnStartup = $true
+        declinedVersion = ''
+        lastUpdateCheck = ''
+    }
+    if (Test-Path -LiteralPath $script:SettingsFile) {
+        try {
+            $loaded = Get-Content -LiteralPath $script:SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in $defaults.PSObject.Properties.Name) {
+                if ($null -eq $loaded.PSObject.Properties[$prop]) {
+                    $loaded | Add-Member -NotePropertyName $prop -NotePropertyValue $defaults.$prop
+                }
+            }
+            return $loaded
+        } catch { return $defaults }
+    }
+    return $defaults
+}
+function Save-Settings($Settings) {
+    $Settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $script:SettingsFile -Encoding UTF8
+}
+$script:Settings = Load-Settings
+function Get-ManifestUrl {
+    if (-not [string]::IsNullOrWhiteSpace($script:Settings.updateManifestUrl)) {
+        return $script:Settings.updateManifestUrl.Trim()
+    }
+    $configFile = Join-Path $script:AppDir 'config.json'
+    if (Test-Path -LiteralPath $configFile) {
+        try {
+            $config = Get-Content -LiteralPath $configFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if (-not [string]::IsNullOrWhiteSpace($config.manifestUrl)) { return $config.manifestUrl.Trim() }
+        } catch { }
+    }
+    return ''
+}
+
+# --- v3 interface: light clean background, navy header, drive cards, flat colored buttons ---
+# Light background chosen over full dark: clearer for a non-technical eye and closer to
+# official Windows tools, which reads as trustworthy. Navy is kept for the header only.
+# Buttons are bold Arabic text only, no symbols: decorative glyphs can render as
+# missing-glyph boxes in Segoe UI/GDI, and a clear label beats decoration.
+function Get-Color([string]$Hex) {
+    return [System.Drawing.ColorTranslator]::FromHtml($Hex)
+}
+function New-RoundedPath($Rect, [int]$Radius) {
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $maxRadius = [int]([math]::Min($Rect.Width, $Rect.Height) / 2)
+    if ($Radius -gt $maxRadius) { $Radius = $maxRadius }
+    if ($Radius -le 0) { $path.AddRectangle($Rect); return $path }
+    $d = $Radius * 2
+    $path.AddArc($Rect.X, $Rect.Y, $d, $d, 180, 90)
+    $path.AddArc($Rect.Right - $d, $Rect.Y, $d, $d, 270, 90)
+    $path.AddArc($Rect.Right - $d, $Rect.Bottom - $d, $d, $d, 0, 90)
+    $path.AddArc($Rect.X, $Rect.Bottom - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+    return $path
+}
+function Set-RoundedRegion($Control, [int]$Radius) {
+    if ($Control.Width -le 0 -or $Control.Height -le 0) { return }
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $Control.Width, $Control.Height)
+    $path = New-RoundedPath $rect $Radius
+    $Control.Region = New-Object System.Drawing.Region($path)
+}
+# Rounded corners must be redrawn whenever DPI auto-scaling resizes a control,
+# otherwise the old region clips the resized button. Re-apply on every SizeChanged.
+$script:RoundedHandler = { param($sender, $e) Set-RoundedRegion $sender ([int]$sender.Tag) }
+function Register-Rounded($Control, [int]$Radius) {
+    $Control.Tag = $Radius
+    Set-RoundedRegion $Control $Radius
+    $Control.Add_SizeChanged($script:RoundedHandler)
+}
+# Paint handler for white rounded cards (drive cards and the status strip).
+$script:CardPaint = {
+    param($sender, $e)
+    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $rect = New-Object System.Drawing.Rectangle(0, 0, ($sender.Width - 1), ($sender.Height - 1))
+    $path = New-RoundedPath $rect 14
+    $fill = New-Object System.Drawing.SolidBrush (Get-Color '#FFFFFF')
+    $pen = New-Object System.Drawing.Pen (Get-Color '#E2E8F0'), 1
+    $e.Graphics.FillPath($fill, $path)
+    $e.Graphics.DrawPath($pen, $path)
+    $fill.Dispose(); $pen.Dispose(); $path.Dispose()
+}
+# Owner-drawn thin progress bar: green under 75% full, amber 75-85%, red over 85%.
+$script:BarPaint = {
+    param($sender, $e)
+    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $pct = [double]$sender.Tag.Percent
+    if ($pct -lt 0) { $pct = 0 }
+    if ($pct -gt 100) { $pct = 100 }
+    $w = $sender.Width - 1
+    $h = $sender.Height - 1
+    if ($w -le 0 -or $h -le 0) { return }
+    $radius = [math]::Min(6, [int]($h / 2))
+    $trackRect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+    $trackPath = New-RoundedPath $trackRect $radius
+    $trackBrush = New-Object System.Drawing.SolidBrush (Get-Color '#E2E8F0')
+    $e.Graphics.FillPath($trackBrush, $trackPath)
+    $trackBrush.Dispose(); $trackPath.Dispose()
+    $fillWidth = [int][math]::Round($w * $pct / 100)
+    if ($fillWidth -gt 0) {
+        # Even under 3% the fill must show: smallest drawable pill is one diameter wide.
+        if ($fillWidth -lt ($radius * 2)) { $fillWidth = [math]::Min($w, $radius * 2) }
+        # RTL: the bar fills from the right, the reading start side.
+        $fillRect = New-Object System.Drawing.Rectangle(($w - $fillWidth), 0, $fillWidth, $h)
+        $fillPath = New-RoundedPath $fillRect $radius
+        $fillBrush = New-Object System.Drawing.SolidBrush (Get-Color ([string]$sender.Tag.Color))
+        $e.Graphics.FillPath($fillBrush, $fillPath)
+        $fillBrush.Dispose(); $fillPath.Dispose()
+    }
+}
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'ميزو - منظم اللاب وتوفير المساحة - إصدار ' + $script:Version
+$form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
+$form.AutoScaleMode = 'Dpi'
+$form.ClientSize = New-Object System.Drawing.Size(980, 656)
+$form.StartPosition = 'CenterScreen'
+$form.FormBorderStyle = 'FixedSingle'
+$form.MaximizeBox = $false
+$form.RightToLeft = 'Yes'
+$form.RightToLeftLayout = $false
+$form.BackColor = Get-Color '#F8FAFC'
+$form.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$iconFile = Join-Path $script:AppDir 'mizo.ico'
+if (Test-Path -LiteralPath $iconFile) {
+    try { $form.Icon = New-Object System.Drawing.Icon($iconFile) } catch { }
+}
+$toolTip = New-Object System.Windows.Forms.ToolTip
+
+# Header band (navy), title on the right (RTL start), version pill on the left.
+$header = New-Object System.Windows.Forms.Panel
+$header.Location = New-Object System.Drawing.Point(0, 0)
+$header.Size = New-Object System.Drawing.Size(980, 60)
+$header.BackColor = Get-Color '#0F172A'
+$form.Controls.Add($header)
+
+if (Test-Path -LiteralPath $iconFile) {
+    try {
+        $headerIcon = New-Object System.Windows.Forms.PictureBox
+        $headerIcon.Location = New-Object System.Drawing.Point(916, 10)
+        $headerIcon.Size = New-Object System.Drawing.Size(40, 40)
+        $headerIcon.SizeMode = 'StretchImage'
+        $headerIcon.Image = (New-Object System.Drawing.Icon($iconFile, 48, 48)).ToBitmap()
+        $header.Controls.Add($headerIcon)
+    } catch { }
+}
+
+$title = New-Object System.Windows.Forms.Label
+$title.Text = 'منظم اللاب'
+$title.Location = New-Object System.Drawing.Point(240, 2)
+$title.Size = New-Object System.Drawing.Size(652, 32)
+$title.TextAlign = 'MiddleRight'
+$title.ForeColor = Get-Color '#FFFFFF'
+$title.BackColor = Get-Color '#0F172A'
+$title.Font = New-Object System.Drawing.Font('Segoe UI', 17, [System.Drawing.FontStyle]::Bold)
+$header.Controls.Add($title)
+
+$subtitle = New-Object System.Windows.Forms.Label
+$subtitle.Text = 'افحص الأول، واختار بنفسك. مفيش مسح ولا نقل من غير تأكيدك.'
+$subtitle.Location = New-Object System.Drawing.Point(240, 34)
+$subtitle.Size = New-Object System.Drawing.Size(652, 22)
+$subtitle.TextAlign = 'MiddleRight'
+$subtitle.ForeColor = Get-Color '#CBD5E1'
+$subtitle.BackColor = Get-Color '#0F172A'
+$subtitle.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$header.Controls.Add($subtitle)
+
+$versionPill = New-Object System.Windows.Forms.Label
+$versionPill.Text = 'إصدار ' + $script:Version
+$versionPill.Location = New-Object System.Drawing.Point(20, 13)
+$versionPill.Size = New-Object System.Drawing.Size(128, 34)
+$versionPill.TextAlign = 'MiddleCenter'
+$versionPill.ForeColor = Get-Color '#FFFFFF'
+$versionPill.BackColor = Get-Color '#2563EB'
+$versionPill.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+Register-Rounded $versionPill 17
+$header.Controls.Add($versionPill)
+
+# Drive cards: C on the right (RTL first), D on the left.
+$script:DriveCards = @{}
+function New-DriveCard([string]$Letter, [string]$Subtitle, [int]$X) {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Location = New-Object System.Drawing.Point($X, 66)
+    $card.Size = New-Object System.Drawing.Size(452, 90)
+    $card.BackColor = Get-Color '#F8FAFC'
+    $card.Add_Paint($script:CardPaint)
+    $form.Controls.Add($card)
+
+    $badge = New-Object System.Windows.Forms.Label
+    $badge.Text = $Letter
+    $badge.Location = New-Object System.Drawing.Point(398, 8)
+    $badge.Size = New-Object System.Drawing.Size(38, 38)
+    $badge.TextAlign = 'MiddleCenter'
+    $badge.ForeColor = Get-Color '#FFFFFF'
+    $badge.BackColor = Get-Color '#2563EB'
+    $badge.Font = New-Object System.Drawing.Font('Segoe UI', 18, [System.Drawing.FontStyle]::Bold)
+    Register-Rounded $badge 10
+    $card.Controls.Add($badge)
+
+    $name = New-Object System.Windows.Forms.Label
+    $name.Text = 'قرص ' + $Letter + ' - ' + $Subtitle
+    $name.Location = New-Object System.Drawing.Point(164, 10)
+    $name.Size = New-Object System.Drawing.Size(216, 32)
+    $name.TextAlign = 'MiddleRight'
+    $name.ForeColor = Get-Color '#0F172A'
+    $name.BackColor = Get-Color '#FFFFFF'
+    $name.Font = New-Object System.Drawing.Font('Segoe UI', 13.5, [System.Drawing.FontStyle]::Bold)
+    $card.Controls.Add($name)
+
+    $percent = New-Object System.Windows.Forms.Label
+    $percent.Text = ''
+    $percent.Location = New-Object System.Drawing.Point(16, 10)
+    $percent.Size = New-Object System.Drawing.Size(140, 32)
+    $percent.TextAlign = 'MiddleLeft'
+    $percent.ForeColor = Get-Color '#059669'
+    $percent.BackColor = Get-Color '#FFFFFF'
+    $percent.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+    $card.Controls.Add($percent)
+
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Location = New-Object System.Drawing.Point(20, 50)
+    $bar.Size = New-Object System.Drawing.Size(412, 12)
+    $bar.BackColor = Get-Color '#FFFFFF'
+    $bar.Tag = @{ Percent = 0; Color = '#059669' }
+    $bar.Add_Paint($script:BarPaint)
+    $card.Controls.Add($bar)
+
+    $detail = New-Object System.Windows.Forms.Label
+    $detail.Text = ''
+    $detail.Location = New-Object System.Drawing.Point(20, 64)
+    $detail.Size = New-Object System.Drawing.Size(412, 22)
+    $detail.TextAlign = 'MiddleRight'
+    $detail.ForeColor = Get-Color '#475569'
+    $detail.BackColor = Get-Color '#FFFFFF'
+    $detail.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $card.Controls.Add($detail)
+
+    $script:DriveCards[$Letter] = @{ Percent = $percent; Bar = $bar; Detail = $detail }
+}
+New-DriveCard 'C' 'النظام والبرامج' 508
+New-DriveCard 'D' 'ملفاتك والتخزين' 20
+
+function Update-DriveCards {
+    foreach ($letter in @('C', 'D')) {
+        $refs = $script:DriveCards[$letter]
+        $d = Get-PSDrive -Name $letter -ErrorAction SilentlyContinue
+        if ($null -eq $d -or $null -eq $d.Free -or $null -eq $d.Used) {
+            $refs.Percent.Text = '-'
+            $refs.Percent.ForeColor = Get-Color '#94A3B8'
+            $refs.Detail.Text = 'القرص ده مش موجود على الجهاز.'
+            $refs.Bar.Tag = @{ Percent = 0; Color = '#94A3B8' }
+            $refs.Bar.Invalidate()
+            continue
+        }
+        $free = [double]$d.Free
+        $used = [double]$d.Used
+        $total = $free + $used
+        $pct = 0
+        if ($total -gt 0) { $pct = [math]::Round($used * 100 / $total) }
+        $color = '#059669'
+        if ($pct -gt 85) { $color = '#DC2626' }
+        elseif ($pct -ge 75) { $color = '#D97706' }
+        $refs.Percent.Text = 'ممتلئ ' + ([string]$pct) + '%'
+        $refs.Percent.ForeColor = Get-Color $color
+        $refs.Detail.Text = 'الفاضي: ' + ('{0:N1}' -f ($free / 1GB)) + ' جيجا من أصل ' + ('{0:N1}' -f ($total / 1GB)) + ' جيجا'
+        $refs.Bar.Tag = @{ Percent = $pct; Color = $color }
+        $refs.Bar.Invalidate()
+    }
+}
+
+# Action buttons, right to left: scan first and widest, one color per action.
+$buttons = @(
+    @{ Key = 'scan';     Text = 'افحص الجهاز';          X = 828; W = 132; Back = '#2563EB'; Hover = '#1D4ED8'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيشوف المساحة والملفات الكبيرة بس، مش بيمسح ولا بينقل أي حاجة.' },
+    @{ Key = 'clean';    Text = 'وفّر مساحة';           X = 704; W = 116; Back = '#0F766E'; Hover = '#115E59'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على المؤقتات والكاش وسلة المحذوفات، وانت تراجع وتأكد قبل أي مسح.' },
+    @{ Key = 'move';     Text = 'انقل الكبير لـ D';     X = 564; W = 132; Back = '#C2410C'; Hover = '#9A3412'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على الملفات الكبيرة اللي على C عشان تتنقل لـ D بأمان، وتقدر تتراجع.' },
+    @{ Key = 'games';    Text = 'انقل الألعاب لـ D';    X = 424; W = 132; Back = '#7C3AED'; Hover = '#6D28D9'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيشوف ألعاب Steam الكبيرة اللي على C ويمشي معاك لنقلها لـ D بالطريقة الرسمية من Steam نفسه، وبيوضح حل Google Play Games الآمن.' },
+    @{ Key = 'organize'; Text = 'نظّم التنزيلات';       X = 290; W = 126; Back = '#4F46E5'; Hover = '#4338CA'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيعلّم على التنزيلات القديمة والمكررة، وبتتنقل لمجلد احتياطي مش بتتمسح.' },
+    @{ Key = 'undo';     Text = 'تراجع عن آخر نقل';     X = 140; W = 142; Back = '#64748B'; Hover = '#475569'; Fore = '#FFFFFF'; Bold = $true; Tip = 'بيرجع ملفات آخر عملية نقل لمكانها الأصلي.' },
+    @{ Key = 'update';   Text = 'في تحديث؟';            X = 20;  W = 112; Back = '#FFFFFF'; Hover = '#EFF6FF'; Fore = '#0F172A'; Bold = $true; Tip = 'بيدور على نسخة جديدة، ولو فيه هيعرضها عليك الأول ومش هيتثبت حاجة من غير موافقتك.' }
+)
+$btnRefs = @{}
+foreach ($b in $buttons) {
+    $btn = New-Object System.Windows.Forms.Button
+    $btn.Text = $b.Text
+    $btn.Location = New-Object System.Drawing.Point($b.X, 162)
+    $btn.Size = New-Object System.Drawing.Size($b.W, 44)
+    $btn.FlatStyle = 'Flat'
+    $btn.BackColor = Get-Color $b.Back
+    $btn.ForeColor = Get-Color $b.Fore
+    $btn.FlatAppearance.MouseOverBackColor = Get-Color $b.Hover
+    $btn.FlatAppearance.MouseDownBackColor = Get-Color $b.Hover
+    if ($b.Key -eq 'update') {
+        $btn.FlatAppearance.BorderSize = 1
+        $btn.FlatAppearance.BorderColor = Get-Color '#CBD5E1'
+    } else {
+        $btn.FlatAppearance.BorderSize = 0
+    }
+    if ($b.Bold) {
+        $btn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    } else {
+        $btn.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+    }
+    $btn.Cursor = 'Hand'
+    Register-Rounded $btn 10
+    $toolTip.SetToolTip($btn, $b.Tip)
+    $form.Controls.Add($btn)
+    $btnRefs[$b.Key] = $btn
+}
+
+$reportLabel = New-Object System.Windows.Forms.Label
+$reportLabel.Text = 'نتيجة الفحص:'
+$reportLabel.Location = New-Object System.Drawing.Point(20, 210)
+$reportLabel.Size = New-Object System.Drawing.Size(940, 20)
+$reportLabel.TextAlign = 'MiddleRight'
+$reportLabel.ForeColor = Get-Color '#0F172A'
+$reportLabel.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($reportLabel)
+
+$report = New-Object System.Windows.Forms.TextBox
+$report.Multiline = $true
+$report.ReadOnly = $true
+$report.ScrollBars = 'Vertical'
+$report.Location = New-Object System.Drawing.Point(20, 232)
+$report.Size = New-Object System.Drawing.Size(940, 170)
+$report.BackColor = Get-Color '#FFFFFF'
+$report.ForeColor = Get-Color '#1E293B'
+$report.BorderStyle = 'FixedSingle'
+$report.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$report.Text = 'دوس «افحص الجهاز» عشان أشوف المساحة والملفات الكبيرة والمؤقتات، وأعرض لك الاقتراحات. الفحص مش بيمسح ولا بينقل أي حاجة.'
+$form.Controls.Add($report)
+
+$listLabel = New-Object System.Windows.Forms.Label
+$listLabel.Text = 'الاقتراحات (علّم على اللي توافق عليه بس):'
+$listLabel.Location = New-Object System.Drawing.Point(20, 406)
+$listLabel.Size = New-Object System.Drawing.Size(940, 20)
+$listLabel.TextAlign = 'MiddleRight'
+$listLabel.ForeColor = Get-Color '#0F172A'
+$listLabel.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($listLabel)
+
+$list = New-Object System.Windows.Forms.CheckedListBox
+$list.Location = New-Object System.Drawing.Point(20, 428)
+$list.Size = New-Object System.Drawing.Size(940, 170)
+$list.CheckOnClick = $true
+$list.BackColor = Get-Color '#FFFFFF'
+$list.ForeColor = Get-Color '#1E293B'
+$list.BorderStyle = 'FixedSingle'
+$list.ItemHeight = 26
+$list.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$form.Controls.Add($list)
+
+$execBtn = New-Object System.Windows.Forms.Button
+$execBtn.Text = 'نفّذ اللي علّمت عليه'
+$execBtn.Location = New-Object System.Drawing.Point(700, 604)
+$execBtn.Size = New-Object System.Drawing.Size(260, 44)
+$execBtn.FlatStyle = 'Flat'
+$execBtn.FlatAppearance.BorderSize = 0
+$execBtn.BackColor = Get-Color '#047857'
+$execBtn.ForeColor = Get-Color '#FFFFFF'
+$execBtn.FlatAppearance.MouseOverBackColor = Get-Color '#065F46'
+$execBtn.FlatAppearance.MouseDownBackColor = Get-Color '#065F46'
+$execBtn.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
+$execBtn.Cursor = 'Hand'
+Register-Rounded $execBtn 10
+$toolTip.SetToolTip($execBtn, 'هيسألك تأكيد الأول، والمسح بيروح سلة المحذوفات أو مجلد احتياطي.')
+$form.Controls.Add($execBtn)
+
+$statusPanel = New-Object System.Windows.Forms.Panel
+$statusPanel.Location = New-Object System.Drawing.Point(20, 604)
+$statusPanel.Size = New-Object System.Drawing.Size(664, 44)
+$statusPanel.BackColor = Get-Color '#F8FAFC'
+$statusPanel.Add_Paint($script:CardPaint)
+$form.Controls.Add($statusPanel)
+
+$status = New-Object System.Windows.Forms.Label
+$status.Location = New-Object System.Drawing.Point(14, 4)
+$status.Size = New-Object System.Drawing.Size(636, 36)
+$status.TextAlign = 'MiddleRight'
+$status.ForeColor = Get-Color '#334155'
+$status.BackColor = Get-Color '#FFFFFF'
+$status.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+$status.Text = 'جاهز. إصدار ' + $script:Version + ' - دوس «افحص الجهاز» نبدأ.'
+$statusPanel.Controls.Add($status)
+
+# On a short screen (1366x768, or 125% display scaling) the execute button must
+# never fall below the taskbar: shrink only the two text boxes, equally, and
+# pull everything under them up. Runs once, after DPI auto-scaling has applied.
+$script:FormFitted = $false
+function Fit-FormToScreen {
+    if ($script:FormFitted) { return }
+    $script:FormFitted = $true
+    $work = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
+    $overflow = $form.Height - $work.Height + 8
+    if ($overflow -le 0) { return }
+    $reduceReport = [math]::Min([int][math]::Ceiling($overflow / 2), [math]::Max(0, $report.Height - 80))
+    $reduceList = [math]::Min(($overflow - $reduceReport), [math]::Max(0, $list.Height - 80))
+    if ($reduceReport -gt 0) {
+        $report.Height = $report.Height - $reduceReport
+        $listLabel.Top = $listLabel.Top - $reduceReport
+        $list.Top = $list.Top - $reduceReport
+    }
+    if ($reduceList -gt 0) { $list.Height = $list.Height - $reduceList }
+    $totalReduce = $reduceReport + $reduceList
+    if ($totalReduce -gt 0) {
+        $execBtn.Top = $execBtn.Top - $totalReduce
+        $statusPanel.Top = $statusPanel.Top - $totalReduce
+        $form.ClientSize = New-Object System.Drawing.Size($form.ClientSize.Width, ($form.ClientSize.Height - $totalReduce))
+    }
+    $x = $work.X + [math]::Max(0, [int](($work.Width - $form.Width) / 2))
+    $y = $work.Y + [math]::Max(0, [int](($work.Height - $form.Height) / 2))
+    $form.Location = New-Object System.Drawing.Point($x, $y)
+}
+$form.Add_Shown({ Fit-FormToScreen })
+
+Update-DriveCards
+
+function Add-Proposal([string]$Category, [string]$Title, [long]$Size, [string]$Action, [string]$Path, [string]$Extra) {
+    $item = [PSCustomObject]@{ Category = $Category; Title = $Title; Size = $Size; Action = $Action; Path = $Path; Extra = $Extra }
+    [void]$script:Proposals.Add($item)
+    [void]$list.Items.Add('[' + $Category + '] ' + $Title + '  -  ' + (Format-Size $Size))
+}
+function Select-ByAction([string[]]$Actions) {
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        $list.SetItemChecked($i, ($Actions -contains $script:Proposals[$i].Action))
+    }
+    $total = [long]0; $count = 0
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        if ($list.GetItemChecked($i)) { $total += $script:Proposals[$i].Size; $count++ }
+    }
+    $status.Text = 'الخطة: ' + $count + ' إجراء، الحجم الكلي ' + (Format-Size $total) + '. راجع العلامات وبعدين دوس تنفيذ.'
+}
+
+function Invoke-Scan {
+    $status.Text = 'بفحص... استنى شوية.'
+    $form.Refresh()
+    $script:Proposals.Clear()
+    $list.Items.Clear()
+    Update-DriveCards
+    $lines = New-Object System.Collections.ArrayList
+
+    foreach ($driveLetter in @('C', 'D')) {
+        $d = Get-PSDrive -Name $driveLetter -ErrorAction SilentlyContinue
+        if ($d) {
+            [void]$lines.Add('قرص ' + $driveLetter + ': فاضي ' + (Format-Size ([long]$d.Free)) + ' من أصل ' + (Format-Size ([long]($d.Used + $d.Free))))
+        } else {
+            [void]$lines.Add('قرص ' + $driveLetter + ': مش موجود على الجهاز ده.')
+        }
+    }
+
+    $userFolders = @('Downloads', 'Documents', 'Pictures', 'Videos', 'Desktop') | ForEach-Object { Join-Path $env:USERPROFILE $_ }
+    [void]$lines.Add('')
+    [void]$lines.Add('أحجام مجلداتك:')
+    foreach ($f in $userFolders) {
+        if (Test-Path -LiteralPath $f) { [void]$lines.Add('  ' + $f + '  -  ' + (Format-Size (Get-FolderSize $f))) }
+    }
+
+    $allFiles = @()
+    foreach ($f in $userFolders) {
+        if (Test-Path -LiteralPath $f) {
+            $allFiles += Get-ChildItem -LiteralPath $f -Recurse -File -Force -ErrorAction SilentlyContinue
+        }
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('أكبر 10 ملفات عندك:')
+    $allFiles | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
+        [void]$lines.Add('  ' + (Format-Size ([long]$_.Length)) + '  -  ' + $_.FullName)
+    }
+
+    # Safe: user temp older than 1 day
+    $tempSize = [long]0
+    $cutoff = (Get-Date).AddDays(-1)
+    Get-ChildItem -LiteralPath $env:TEMP -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt $cutoff } | ForEach-Object { $tempSize += $_.Length }
+    if ($tempSize -gt 0) { Add-Proposal 'آمن للمسح' 'ملفات مؤقتة قديمة (لسلة المحذوفات)' $tempSize 'temp' $env:TEMP '' }
+
+    # Safe: browser caches
+    $caches = @(
+        @{ Name = 'كاش جوجل كروم'; Path = (Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\Default\Cache') },
+        @{ Name = 'كاش مايكروسوفت إيدج'; Path = (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\User Data\Default\Cache') }
+    )
+    foreach ($c in $caches) {
+        $s = Get-FolderSize $c.Path
+        if ($s -gt 0) { Add-Proposal 'آمن للمسح' ($c.Name + ' (لسلة المحذوفات، اقفل المتصفح الأول)') $s 'cache' $c.Path '' }
+    }
+    $ffRoot = Join-Path $env:APPDATA 'Mozilla\Firefox\Profiles'
+    if (Test-Path -LiteralPath $ffRoot) {
+        Get-ChildItem -LiteralPath $ffRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            $p = Join-Path $_.FullName 'cache2'
+            $s = Get-FolderSize $p
+            if ($s -gt 0) { Add-Proposal 'آمن للمسح' 'كاش فايرفوكس (لسلة المحذوفات، اقفل المتصفح الأول)' $s 'cache' $p '' }
+        }
+    }
+
+    # Safe: recycle bin size
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        $bin = $shell.Namespace(10)
+        $binSize = [long]0
+        foreach ($it in $bin.Items()) { $binSize += [long]$it.Size }
+        if ($binSize -gt 0) { Add-Proposal 'آمن للمسح' 'تفريغ سلة المحذوفات (مسح نهائي، هيطلب تأكيد إضافي)' $binSize 'recycle' '' '' }
+    } catch { }
+
+    # Review: old downloads > 90 days
+    $downloads = Join-Path $env:USERPROFILE 'Downloads'
+    $oldCutoff = (Get-Date).AddDays(-90)
+    Get-ChildItem -LiteralPath $downloads -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt $oldCutoff -and $_.Length -gt 10MB } |
+        Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object {
+            Add-Proposal 'يحتاج مراجعة' ('تنزيل قديم: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName ''
+        }
+
+    # Review: duplicates by name + size (> 1 MB), keep first copy
+    $groups = $allFiles | Where-Object { $_.Length -gt 1MB } | Group-Object { $_.Name.ToLowerInvariant() + '|' + $_.Length } |
+        Where-Object { $_.Count -gt 1 }
+    foreach ($g in $groups) {
+        $copies = @($g.Group)
+        for ($i = 1; $i -lt $copies.Count; $i++) {
+            Add-Proposal 'يحتاج مراجعة' ('نسخة مكررة: ' + $copies[$i].FullName + ' (هيتنقل لمجلد احتياطي)') ([long]$copies[$i].Length) 'backup' $copies[$i].FullName ''
+        }
+    }
+
+    # Move large files to D
+    if (Test-Path -LiteralPath 'D:\') {
+        $allFiles | Where-Object { $_.Length -gt 500MB -and $_.FullName -like 'C:\*' } |
+            Sort-Object Length -Descending | Select-Object -First 20 | ForEach-Object {
+                $folderName = Split-Path (Split-Path $_.FullName -Parent) -Leaf
+                Add-Proposal 'قابل للنقل لـ D' $_.Name ([long]$_.Length) 'moveD' $_.FullName $folderName
+            }
+    } else {
+        [void]$lines.Add('')
+        [void]$lines.Add('ملحوظة: مفيش قرص D، فاقتراحات النقل مش هتظهر.')
+    }
+
+
+
+    # Big games on C: display only here; the move itself is the dedicated
+    # games button (official Steam move / safe Google Play Games guidance).
+    try {
+        $status.Text = 'بفحص: الألعاب الكبيرة على قرص C...'
+        $form.Refresh()
+        $steamGamesOnC = @(Get-SteamGames | Where-Object { $_.Drive -eq 'C' })
+        $playGames = Get-PlayGamesInfo
+        if ($steamGamesOnC.Count -gt 0 -or $null -ne $playGames) {
+            [void]$lines.Add('')
+            [void]$lines.Add('ألعاب كبيرة على قرص C (الأحسن تتنقل لـ D مش تتمسح، دوس زرار «انقل الألعاب لـ D»):')
+            foreach ($g in $steamGamesOnC) {
+                [void]$lines.Add('  Steam: ' + $g.Name + '  -  ' + (Format-Size ([long]$g.Size)))
+            }
+            if ($null -ne $playGames) {
+                [void]$lines.Add('  Google Play Games: حوالي ' + (Format-Size ([long]$playGames.Size)) + ' (نقلها اليدوي غير آمن، الزرار بيشرح البديل الآمن)')
+            }
+        }
+    } catch { }
+
+    # Deep scan needs full access: ask for administrator rights (Windows prompt, user approves).
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        $ans = [System.Windows.Forms.MessageBox]::Show('الفحص العميق محتاج صلاحيات مسؤول عشان يشوف كل مجلدات الجهاز. هيظهر لك طلب ويندوز المعتاد، دوس «نعم» والبرنامج هيعيد فتح نفسه بالصلاحيات ويكمل. قواعد الأمان زي ما هي: مفيش مسح ولا نقل إلا باختيارك وتأكيدك، وملفات النظام للعرض بس.', 'صلاحيات مسؤول للفحص العميق', 'YesNo', 'Question')
+        if ($ans -eq 'Yes') {
+            try {
+                $vbsFile = Join-Path $script:AppDir 'open-organizer.vbs'
+                $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+                if ((Test-Path -LiteralPath $vbsFile) -and (Test-Path -LiteralPath $wscriptExe)) {
+                    # wscript.exe is a GUI program: no console window at all,
+                    # even with Windows Terminal as default. UAC still shows.
+                    Start-Process $wscriptExe -Verb RunAs -ArgumentList @(('"' + $vbsFile + '"'), '-AutoScan')
+                } else {
+                    $launchFile = Join-Path $script:AppDir 'launcher.ps1'
+                    if (-not (Test-Path -LiteralPath $launchFile)) { $launchFile = $PSCommandPath }
+                    Start-Process powershell -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $launchFile + '"'), '-AutoScan', '-HiddenLaunch')
+                }
+                $form.Close()
+                return
+            } catch {
+                [void]$lines.Add('ملحوظة: ما قدرناش ناخد صلاحيات مسؤول، الفحص هيكمل باللي يقدر يشوفه بس.')
+            }
+        } else {
+            [void]$lines.Add('ملحوظة: الفحص من غير صلاحيات مسؤول، بعض مجلدات النظام ممكن ما تظهرش أحجامها كاملة.')
+        }
+    }
+
+    # ===== Deep scan: where did the space actually go? Display only for system areas. =====
+    $status.Text = 'بفحص بعمق: أكبر مجلدات قرص C... ممكن ياخد دقايق، استنى.'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $areas = New-Object System.Collections.ArrayList
+    Get-ChildItem -LiteralPath 'C:\' -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { [void]$areas.Add($_.FullName) }
+    foreach ($root in @($env:LOCALAPPDATA, $env:APPDATA, 'C:\Program Files', 'C:\Program Files (x86)', $env:USERPROFILE)) {
+        if ($root -and (Test-Path -LiteralPath $root)) {
+            Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { [void]$areas.Add($_.FullName) }
+        }
+    }
+    $areaSizes = @()
+    $areaIndex = 0
+    foreach ($a in ($areas | Select-Object -Unique)) {
+        $areaIndex++
+        if (($areaIndex % 10) -eq 0) {
+            $status.Text = 'بفحص بعمق: مجلد ' + $areaIndex + ' من ' + $areas.Count + '...'
+            $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+        }
+        $sz = Get-FolderSize $a
+        if ($sz -gt 100MB) { $areaSizes += [PSCustomObject]@{ Path = $a; Size = [long]$sz } }
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('أكبر مجلدات على قرص C (للعرض بس، ملفات النظام والبرامج مش هتتلمس):')
+    $areaSizes | Sort-Object Size -Descending | Select-Object -First 15 | ForEach-Object {
+        [void]$lines.Add('  ' + (Format-Size $_.Size) + '  -  ' + $_.Path)
+    }
+
+
+    [void]$lines.Add('')
+    [void]$lines.Add('ملفات نظام كبيرة على C (للعرض بس، مش هتتلمس):')
+    foreach ($sf in @('C:\hiberfil.sys', 'C:\pagefile.sys', 'C:\swapfile.sys')) {
+        if (Test-Path -LiteralPath $sf) {
+            $fi = Get-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue
+            if ($fi) { [void]$lines.Add('  ' + (Format-Size ([long]$fi.Length)) + '  -  ' + $sf) }
+        }
+    }
+    foreach ($sd in @('C:\Windows.old', 'C:\System Volume Information', 'C:\$Recycle.Bin', 'C:\Windows\SoftwareDistribution\Download')) {
+        $sz = Get-FolderSize $sd
+        if ($sz -gt 0) { [void]$lines.Add('  ' + (Format-Size $sz) + '  -  ' + $sd) }
+    }
+
+    $status.Text = 'بفحص بعمق: أحجام البرامج المثبتة...'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $programs = @()
+    foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                       'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        Get-ItemProperty $key -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.DisplayName -and $_.EstimatedSize -and ([long]$_.EstimatedSize -gt 0)) {
+                $programs += [PSCustomObject]@{ Name = $_.DisplayName; Size = [long]$_.EstimatedSize * 1KB }
+            }
+        }
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('أكبر البرامج المثبتة (لو برنامج مش محتاجه، إلغاء تثبيته من إعدادات ويندوز هو الحل):')
+    $programs | Group-Object Name | ForEach-Object { $_.Group | Sort-Object Size -Descending | Select-Object -First 1 } | Sort-Object Size -Descending | Select-Object -First 15 | ForEach-Object {
+        [void]$lines.Add('  ' + (Format-Size $_.Size) + '  -  ' + $_.Name)
+    }
+
+    $status.Text = 'بفحص بعمق: أكبر ملفات على الجهاز...'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $bigFiles = New-Object System.Collections.ArrayList
+    foreach ($root in @('C:\Users', 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData')) {
+        if (Test-Path -LiteralPath $root) {
+            Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt 200MB } | ForEach-Object { [void]$bigFiles.Add($_) }
+        }
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('أكبر 20 ملفاً على الجهاز (للعرض، والنقل المقترح لملفاتك بس):')
+    $bigFiles | Sort-Object Length -Descending | Select-Object -First 20 | ForEach-Object {
+        [void]$lines.Add('  ' + (Format-Size ([long]$_.Length)) + '  -  ' + $_.FullName)
+    }
+
+    # Extra real savings: known app caches inside the user profile (safe, recycle bin)
+    $appCaches = @(
+        @{ Name = 'كاش مايكروسوفت تيمز'; Path = (Join-Path $env:APPDATA 'Microsoft\Teams\Cache') },
+        @{ Name = 'كاش ديسكورد'; Path = (Join-Path $env:APPDATA 'discord\Cache') },
+                @{ Name = 'كاش فيجوال ستوديو كود'; Path = (Join-Path $env:APPDATA 'Code\Cache') },
+        @{ Name = 'كاش npm'; Path = (Join-Path $env:LOCALAPPDATA 'npm-cache') },
+        @{ Name = 'كاش pip'; Path = (Join-Path $env:LOCALAPPDATA 'pip\cache') },
+        @{ Name = 'تقارير أخطاء ويندوز'; Path = (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\WER') }
+    )
+    foreach ($c in $appCaches) {
+        $sz = Get-FolderSize $c.Path
+        if ($sz -gt 10MB) { Add-Proposal 'آمن للمسح' ($c.Name + ' (لسلة المحذوفات، اقفل البرنامج الأول)') $sz 'cache' $c.Path '' }
+    }
+    # Large installers sitting in Downloads (review, backup folder)
+    Get-ChildItem -LiteralPath $downloads -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Length -gt 100MB -and $_.Extension -in @('.exe', '.msi', '.iso', '.zip', '.rar') } |
+        Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
+            Add-Proposal 'يحتاج مراجعة' ('ملف تثبيت كبير في التنزيلات: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName ''
+        }
+
+    $safeTotal = [long]0; $reviewTotal = [long]0; $moveTotal = [long]0
+    foreach ($p in $script:Proposals) {
+        if ($p.Category -eq 'آمن للمسح') { $safeTotal += $p.Size }
+        elseif ($p.Category -eq 'يحتاج مراجعة') { $reviewTotal += $p.Size }
+        else { $moveTotal += $p.Size }
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('اللي ممكن يتوفر: آمن للمسح ' + (Format-Size $safeTotal) + '، يحتاج مراجعتك ' + (Format-Size $reviewTotal) + '، قابل للنقل لـ D ' + (Format-Size $moveTotal) + '.')
+    [void]$lines.Add('مفيش حاجة اتمسحت أو اتنقلت. علّم على اللي توافق عليه وبعدين دوس تنفيذ.')
+    $report.Text = ($lines -join "`r`n")
+    $status.Text = 'خلص الفحص. الاقتراحات تحت، اختار بنفسك.'
+    Write-Log 'SCAN done'
+}
+
+function Invoke-Execute {
+    $selected = @()
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        if ($list.GetItemChecked($i)) { $selected += $script:Proposals[$i] }
+    }
+    if ($selected.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show('علّم على اقتراح واحد على الأقل الأول.', 'ميزو') | Out-Null
+        return
+    }
+    $total = [long]0
+    foreach ($s in $selected) { $total += $s.Size }
+    $planLines = @('هتنفذ ' + $selected.Count + ' إجراء بحجم كلي ' + (Format-Size $total) + ':', '')
+    foreach ($s in $selected) { $planLines += ('- [' + $s.Category + '] ' + $s.Title + ' (' + (Format-Size ([long]$s.Size)) + ')') }
+    $planLines += @('', 'المسح هيروح سلة المحذوفات أو مجلد احتياطي، مش مسح نهائي صامت.', 'متأكد؟')
+    $plan = $planLines -join "`r`n"
+    $answer = [System.Windows.Forms.MessageBox]::Show($plan, 'تأكيد قبل التنفيذ', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { $status.Text = 'اتلغى التنفيذ، مفيش حاجة اتغيرت.'; return }
+
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+    $backupDir = Join-Path $script:BackupRoot $stamp
+    $movePairs = New-Object System.Collections.ArrayList
+    $done = 0; $failed = 0
+    foreach ($s in $selected) {
+        $ok = $false
+        switch ($s.Action) {
+            'temp' {
+                $cutoff = (Get-Date).AddDays(-1)
+                Get-ChildItem -LiteralPath $s.Path -Recurse -File -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.LastWriteTime -lt $cutoff } | ForEach-Object {
+                        if (Send-ToRecycleBin $_.FullName) { $ok = $true }
+                    }
+                Write-Log 'TEMP cleaned to recycle bin'
+            }
+            'cache' {
+                Get-ChildItem -LiteralPath $s.Path -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    if (Send-ToRecycleBin $_.FullName) { $ok = $true }
+                }
+                Write-Log ('CACHE cleaned to recycle bin: ' + $s.Path)
+            }
+            'recycle' {
+                $confirm = [System.Windows.Forms.MessageBox]::Show('تفريغ سلة المحذوفات مسح نهائي ومفيهوش تراجع. متأكد فعلاً؟', 'تأكيد إضافي', 'YesNo', 'Warning')
+                if ($confirm -eq 'Yes') {
+                    try { Clear-RecycleBin -Force -ErrorAction Stop; $ok = $true; Write-Log 'RECYCLE BIN emptied by user confirmation' } catch { $ok = $false }
+                }
+            }
+            'backup' {
+                $dest = Move-Safe $s.Path $backupDir
+                if ($dest) { $ok = $true; [void]$movePairs.Add(@{ From = $s.Path; To = $dest }) }
+            }
+            'moveD' {
+                $destDir = Join-Path 'D:\Mizo-Organized' $s.Extra
+                $dest = Move-Safe $s.Path $destDir
+                if ($dest) { $ok = $true; [void]$movePairs.Add(@{ From = $s.Path; To = $dest }) }
+            }
+        }
+        if ($ok) { $done++ } else { $failed++ }
+    }
+    if ($movePairs.Count -gt 0) { Save-LastMove $movePairs }
+    $status.Text = 'خلص التنفيذ: نجح ' + $done + '، وفشل أو اتلغى ' + $failed + '. السجل محفوظ في مجلد بيانات البرنامج.'
+    Write-Log ('EXECUTE done=' + $done + ' failed=' + $failed)
+    Invoke-Scan
+}
+
+function Invoke-Undo {
+    $file = Join-Path $script:StateDir 'last-move.json'
+    if (-not (Test-Path -LiteralPath $file)) {
+        [System.Windows.Forms.MessageBox]::Show('مفيش عملية نقل سابقة أتراجع عنها.', 'ميزو') | Out-Null
+        return
+    }
+    $pairs = @(Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json)
+    $answer = [System.Windows.Forms.MessageBox]::Show('هرجع ' + $pairs.Count + ' ملف لمكانه الأصلي. متأكد؟', 'تراجع عن آخر نقل', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { return }
+    $done = 0
+    foreach ($p in $pairs) {
+        if (Test-Path -LiteralPath $p.To) {
+            $destDir = Split-Path $p.From -Parent
+            if (Move-Safe $p.To $destDir) { $done++ }
+        }
+    }
+    Write-Log ('UNDO moved back ' + $done)
+    $status.Text = 'رجعت ' + $done + ' ملف لمكانه.'
+    Invoke-Scan
+}
+
+# --- Move big games to D (v3.1.2) ---
+# Steam games are moved ONLY by Steam itself (Settings > Storage > Move), the
+# official supported way. This program never moves Steam folders by hand and
+# never edits libraryfolders.vdf / appmanifest files: a manual edit can make
+# Steam think a game is uninstalled or force a full re-download. Instead the
+# program detects the games and their real sizes, checks free space on D,
+# asks for confirmation showing game + size + destination, opens Steam, walks
+# the user through the official steps, then re-scans to verify the game really
+# landed on D. Google Play Games data is never moved by hand either (its
+# userdata image is not supported on another drive); the safe alternatives are
+# explained in Arabic inside the dialog.
+function Get-RealFileSize([string]$Path, [long]$Length) {
+    # Sparse files (Google Play Games userdata image) report a huge logical
+    # size; the allocated size is what really occupies the disk.
+    if ($Length -lt 100MB) { return $Length }
+    try {
+        if (-not ('MizoFileSize.Native' -as [type])) {
+            Add-Type -Name Native -Namespace MizoFileSize -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint GetCompressedFileSizeW(string lpFileName, out uint lpFileSizeHigh);'
+        }
+        $high = [uint32]0
+        $low = [MizoFileSize.Native]::GetCompressedFileSizeW($Path, [ref]$high)
+        if ($low -eq [uint32]::MaxValue -and [Runtime.InteropServices.Marshal]::GetLastWin32Error() -ne 0) { return $Length }
+        return (([long]$high -shl 32) -bor [long]$low)
+    } catch { return $Length }
+}
+function Get-FolderRealSize([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return [long]0 }
+    $sum = [long]0
+    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $sum += Get-RealFileSize $_.FullName ([long]$_.Length)
+    }
+    return $sum
+}
+function Get-SteamPath {
+    try {
+        $p = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath
+        if ($p -and (Test-Path -LiteralPath (Join-Path $p 'steam.exe'))) { return $p }
+    } catch { }
+    try {
+        $p = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -Name InstallPath -ErrorAction Stop).InstallPath
+        if ($p -and (Test-Path -LiteralPath (Join-Path $p 'steam.exe'))) { return $p }
+    } catch { }
+    foreach ($p in @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam')) {
+        if (Test-Path -LiteralPath (Join-Path $p 'steam.exe')) { return $p }
+    }
+    return $null
+}
+function Get-SteamLibraries([string]$SteamPath) {
+    # Read-only: libraryfolders.vdf is only parsed for "path" entries, never written.
+    $libs = New-Object System.Collections.ArrayList
+    if ($SteamPath) { [void]$libs.Add($SteamPath) }
+    $vdf = $null
+    if ($SteamPath) { $vdf = Join-Path $SteamPath 'steamapps\libraryfolders.vdf' }
+    if ($vdf -and (Test-Path -LiteralPath $vdf)) {
+        try {
+            $text = Get-Content -LiteralPath $vdf -Raw -Encoding UTF8
+            foreach ($m in [regex]::Matches($text, '"path"\s*"([^"]+)"')) {
+                $libPath = $m.Groups[1].Value.Replace('\\', '\')
+                if ($libPath -and -not $libs.Contains($libPath)) { [void]$libs.Add($libPath) }
+            }
+        } catch { }
+    }
+    return @($libs | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'steamapps') })
+}
+function Get-AcfValue([string]$Text, [string]$Key) {
+    $m = [regex]::Match($Text, '"' + $Key + '"\s*"([^"]*)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return ''
+}
+function Get-SteamGames {
+    $games = New-Object System.Collections.ArrayList
+    $steamPath = Get-SteamPath
+    if (-not $steamPath) { return @() }
+    foreach ($lib in (Get-SteamLibraries $steamPath)) {
+        $steamapps = Join-Path $lib 'steamapps'
+        Get-ChildItem -LiteralPath $steamapps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            try {
+                $text = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8
+                $appId = Get-AcfValue $text 'appid'
+                $name = Get-AcfValue $text 'name'
+                $installDir = Get-AcfValue $text 'installdir'
+                $sizeText = Get-AcfValue $text 'SizeOnDisk'
+                $flagsText = Get-AcfValue $text 'StateFlags'
+                if (-not $name -or -not $installDir) { return }
+                if ($appId -eq '228980' -or $name -like 'Steamworks*Redistributables*') { return }
+                $flags = 0
+                [void][int]::TryParse($flagsText, [ref]$flags)
+                if ($flags -ne 0 -and ($flags -band 4) -eq 0) { return }
+                $gamePath = Join-Path (Join-Path $steamapps 'common') $installDir
+                if (-not (Test-Path -LiteralPath $gamePath)) { return }
+                $size = [long]0
+                [void][long]::TryParse($sizeText, [ref]$size)
+                if ($size -le 0) { $size = Get-FolderRealSize $gamePath }
+                $drive = ''
+                if ($lib.Length -ge 2) { $drive = $lib.Substring(0, 1).ToUpperInvariant() }
+                [void]$games.Add([PSCustomObject]@{
+                    Name = $name; AppId = $appId; Size = [long]$size
+                    Library = $lib; GamePath = $gamePath; Drive = $drive
+                })
+            } catch { }
+        }
+    }
+    return @($games | Sort-Object Size -Descending)
+}
+function Get-PlayGamesInfo {
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Google\Play Games'),
+        (Join-Path $env:USERPROFILE 'AppData\LocalLow\Google\Google Play Games'),
+        (Join-Path $env:ProgramFiles 'Google\Play Games')
+    )
+    $found = @()
+    $total = [long]0
+    foreach ($c in ($candidates | Select-Object -Unique)) {
+        if ($c -and (Test-Path -LiteralPath $c)) {
+            $sz = Get-FolderRealSize $c
+            if ($sz -gt 0) { $found += $c; $total += $sz }
+        }
+    }
+    if ($found.Count -eq 0) { return $null }
+    return [PSCustomObject]@{ Size = [long]$total; Paths = $found }
+}
+function Get-DriveFree([string]$Letter) {
+    $d = Get-PSDrive -Name $Letter -ErrorAction SilentlyContinue
+    if ($null -eq $d -or $null -eq $d.Free) { return [long]-1 }
+    return [long]$d.Free
+}
+$script:GamesUi = $null
+$script:GamesOnC = @()
+function Update-GamesDialog {
+    $ui = $script:GamesUi
+    if ($null -eq $ui) { return }
+    $allGames = @(Get-SteamGames)
+    $script:GamesOnC = @($allGames | Where-Object { $_.Drive -eq 'C' })
+    $onD = @($allGames | Where-Object { $_.Drive -eq 'D' })
+    $ui.List.Items.Clear()
+    foreach ($g in $script:GamesOnC) {
+        [void]$ui.List.Items.Add($g.Name + '  -  ' + (Format-Size ([long]$g.Size)) + '  -  على قرص C')
+    }
+    if ($ui.List.Items.Count -gt 0) { $ui.List.SelectedIndex = 0 }
+    $freeD = Get-DriveFree 'D'
+    $lines = New-Object System.Collections.ArrayList
+    if ($freeD -lt 0) {
+        [void]$lines.Add('مفيش قرص D على الجهاز، فمش هينفع ننقل ألعاب له.')
+    } else {
+        [void]$lines.Add('الفاضي على قرص D دلوقتي: ' + (Format-Size $freeD) + '.')
+    }
+    if ($allGames.Count -eq 0) {
+        [void]$lines.Add('مش لاقي ألعاب Steam مثبتة على الجهاز. لو Steam مثبت في مكان غير معتاد، افتحه وروح Settings > Storage وهتلاقي ألعابك وأحجامها هناك.')
+        [void]$lines.Add('')
+    }
+    if ($onD.Count -gt 0) {
+        [void]$lines.Add('ألعاب Steam اللي على D أصلاً: ' + (($onD | ForEach-Object { $_.Name }) -join '، ') + '.')
+    }
+    [void]$lines.Add('')
+    [void]$lines.Add('نقل لعبة Steam بالطريقة الرسمية الآمنة (Steam نفسه هو اللي بينقل، البرنامج مش بيحرّك مجلدات Steam ولا بيعدّل ملفاته عشان اللعبة ما تبوظش):')
+    [void]$lines.Add('1. اقفل اللعبة خالص، واستنى أي تنزيل أو تحديث شغال في Steam يخلص.')
+    [void]$lines.Add('2. دوس زرار «أكّد وافتح Steam للنقل» تحت، هيفتح لك Steam على الإعدادات.')
+    [void]$lines.Add('3. في Steam اختار Storage، وبعدين دوس + Add Drive واختار قرص D عشان يعمل مكتبة ألعاب عليه (لو مكتبة D موجودة أصلاً تخطى الخطوة دي).')
+    [void]$lines.Add('4. في نفس صفحة Storage اختار قرص C، وعلّم على اللعبة، ودوس Move، واختار مكتبة قرص D.')
+    [void]$lines.Add('5. استنى النقل يخلص خالص، وما تقفلش Steam ولا الجهاز أثناء النقل.')
+    [void]$lines.Add('6. شغّل اللعبة مرة للتأكد إنها شغالة، وبعدين ارجع هنا ودوس «خلصت النقل، اتأكد».')
+    [void]$lines.Add('تقدمك وحفظك في اللعبة مش بيتنقلوا مع مجلد اللعبة، هما في مكانهم وSteam Cloud زي ما هما.')
+    $gpg = Get-PlayGamesInfo
+    if ($null -ne $gpg) {
+        [void]$lines.Add('')
+        [void]$lines.Add('Google Play Games واخد حوالي ' + (Format-Size ([long]$gpg.Size)) + ' على قرص C.')
+        [void]$lines.Add('نقل مجلداته يدوياً غير آمن وغير مدعوم من جوجل، فالبرنامج مش هينقلها ولا هيعمل اختصارات وهمية ممكن تبوّظها. البديل الآمن:')
+        [void]$lines.Add('1. افتح Google Play Games، ودوس صورة حسابك، وبعدين الإعدادات، ودور على «مكان تثبيت الألعاب» (Game installation location). لو الخيار موجود اختار قرص D، وبعدها الألعاب الجديدة هتتثبت على D.')
+        [void]$lines.Add('2. لو الخيار مش موجود (نسخ كتير بتثبت على C بس): إلغاء تثبيت اللعبة من جوه التطبيق وإعادة تثبيتها، واختيار D لو ظهر اختيار مكان أثناء التثبيت. ولو التطبيق نفسه بيتثبت من جديد، اختار D في المثبّت لو متاح.')
+        [void]$lines.Add('3. قبل إلغاء تثبيت أي لعبة اتأكد إن تقدمك محفوظ على حسابك، عشان ما يضيعش.')
+    }
+    $ui.Info.Text = ($lines -join "`r`n")
+    $ui.MoveBtn.Enabled = ($script:GamesOnC.Count -gt 0 -and $freeD -ge 0)
+}
+function Invoke-GamesSteamMove {
+    $ui = $script:GamesUi
+    if ($null -eq $ui -or $ui.List.SelectedIndex -lt 0) {
+        [System.Windows.Forms.MessageBox]::Show('اختار لعبة من القائمة الأول.', 'ميزو - نقل الألعاب') | Out-Null
+        return
+    }
+    $game = $script:GamesOnC[$ui.List.SelectedIndex]
+    $freeD = Get-DriveFree 'D'
+    if ($freeD -lt 0) {
+        [System.Windows.Forms.MessageBox]::Show('مفيش قرص D على الجهاز، فمش هينفع النقل.', 'ميزو - نقل الألعاب') | Out-Null
+        return
+    }
+    if ($freeD -lt ([long]$game.Size + 1GB)) {
+        [System.Windows.Forms.MessageBox]::Show('الفاضي على قرص D (' + (Format-Size $freeD) + ') مش كفاية للعبة دي (' + (Format-Size ([long]$game.Size)) + ') مع مساحة أمان. فضّي مساحة على D الأول وحاول تاني.', 'ميزو - نقل الألعاب') | Out-Null
+        return
+    }
+    $running = @()
+    try {
+        $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($game.GamePath, [StringComparison]::OrdinalIgnoreCase) })
+    } catch { }
+    if ($running.Count -gt 0) {
+        [System.Windows.Forms.MessageBox]::Show('اللعبة دي شغالة دلوقتي. اقفلها خالص الأول، وبعدين دوس الزرار تاني. مفيش نقل لأي لعبة وهي شغالة.', 'ميزو - نقل الألعاب') | Out-Null
+        return
+    }
+    $steamPath = Get-SteamPath
+    $destLib = $null
+    if ($steamPath) {
+        foreach ($lib in (Get-SteamLibraries $steamPath)) {
+            if ($lib.Length -ge 2 -and $lib.Substring(0, 1).ToUpperInvariant() -eq 'D') { $destLib = $lib; break }
+        }
+    }
+    $destText = 'مكتبة Steam جديدة على قرص D (Steam هيعملها من Storage > + Add Drive)'
+    if ($destLib) { $destText = 'مكتبة Steam الموجودة على D: ' + $destLib }
+    $confirmText = 'هننقل اللعبة دي بالطريقة الرسمية من جوه Steam نفسه:' + "`r`n`r`n" +
+        'اللعبة: ' + $game.Name + "`r`n" +
+        'حجمها: ' + (Format-Size ([long]$game.Size)) + "`r`n" +
+        'من: ' + $game.Library + ' (قرص C)' + "`r`n" +
+        'إلى: ' + $destText + "`r`n" +
+        'الفاضي على D: ' + (Format-Size $freeD) + "`r`n`r`n" +
+        'البرنامج مش هينقل أي ملف بنفسه، هو هيفتح لك Steam ويمشي معاك بالخطوات المكتوبة، وبعد ما تخلص هيتأكد إن اللعبة بقت على D فعلاً.' + "`r`n" +
+        'اتأكد إن اللعبة مقفولة وإن مفيش تنزيل أو تحديث شغال في Steam. أكمل وأفتح Steam؟'
+    $answer = [System.Windows.Forms.MessageBox]::Show($confirmText, 'تأكيد نقل لعبة لـ D', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { return }
+    Write-Log ('GAMES steam move guidance started: ' + $game.Name + ' appid=' + $game.AppId + ' size=' + $game.Size)
+    $opened = $false
+    try { Start-Process 'steam://open/settings' -ErrorAction Stop; $opened = $true } catch { }
+    if (-not $opened -and $steamPath) {
+        try { Start-Process (Join-Path $steamPath 'steam.exe') -ErrorAction Stop; $opened = $true } catch { }
+    }
+    if ($opened) {
+        $status.Text = 'فتحت Steam. امشِ على الخطوات في نافذة نقل الألعاب، وبعد ما يخلص دوس «خلصت النقل، اتأكد».'
+    } else {
+        [System.Windows.Forms.MessageBox]::Show('معرفتش أفتح Steam لوحده. افتحه بنفسك وروح Steam > Settings > Storage وكمل الخطوات المكتوبة في النافذة.', 'ميزو - نقل الألعاب') | Out-Null
+    }
+}
+function Invoke-GamesVerify {
+    $ui = $script:GamesUi
+    if ($null -eq $ui) { return }
+    $before = @($script:GamesOnC | ForEach-Object { $_.AppId })
+    Update-GamesDialog
+    Update-DriveCards
+    $stillOnC = @($script:GamesOnC | ForEach-Object { $_.AppId })
+    $moved = @($before | Where-Object { $stillOnC -notcontains $_ })
+    if ($moved.Count -gt 0) {
+        $allGames = @(Get-SteamGames)
+        $names = @($allGames | Where-Object { $moved -contains $_.AppId -and $_.Drive -eq 'D' } | ForEach-Object { $_.Name })
+        if ($names.Count -gt 0) {
+            Write-Log ('GAMES verified on D: ' + ($names -join ', '))
+            [System.Windows.Forms.MessageBox]::Show('تمام، اتأكدت: ' + ($names -join '، ') + ' بقت على قرص D، ومساحتها اتفضت من C. شغّل اللعبة مرة للتأكد إنها شغالة زي ما هي.', 'ميزو - نقل الألعاب') | Out-Null
+            $status.Text = 'اتأكدت إن اللعبة بقت على D ومساحتها اتفضت من C.'
+            return
+        }
+        [System.Windows.Forms.MessageBox]::Show('اللعبة مش ظاهرة على C ولا على D في مكتبات Steam. افتح Steam واتأكد إنها موجودة وشغالة، ولو طلب إصلاح ملفات دوس Verify integrity من خصائص اللعبة. كلم ميزو لو وقفت.', 'ميزو - نقل الألعاب', 'OK', 'Warning') | Out-Null
+        return
+    }
+    [System.Windows.Forms.MessageBox]::Show('لسه اللعبة على قرص C زي ما هي، يعني النقل لسه ما خلصش أو ما بدأش. لو Steam لسه بينقل استنى يخلص خالص وبعدين دوس «خلصت النقل، اتأكد» تاني.', 'ميزو - نقل الألعاب') | Out-Null
+}
+function Invoke-GamesMove {
+    $status.Text = 'بدور على الألعاب الكبيرة على C...'
+    $form.Refresh()
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'ميزو - انقل الألعاب لـ D'
+    $dlg.ClientSize = New-Object System.Drawing.Size(780, 600)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $dlg.RightToLeft = 'Yes'
+    $dlg.RightToLeftLayout = $false
+    $dlg.BackColor = Get-Color '#F8FAFC'
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $head = New-Object System.Windows.Forms.Label
+    $head.Text = 'ألعاب Steam اللي على قرص C (اختار لعبة):'
+    $head.Location = New-Object System.Drawing.Point(20, 14)
+    $head.Size = New-Object System.Drawing.Size(740, 24)
+    $head.TextAlign = 'MiddleRight'
+    $head.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $dlg.Controls.Add($head)
+    $listBox = New-Object System.Windows.Forms.ListBox
+    $listBox.Location = New-Object System.Drawing.Point(20, 42)
+    $listBox.Size = New-Object System.Drawing.Size(740, 110)
+    $listBox.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+    $dlg.Controls.Add($listBox)
+    $info = New-Object System.Windows.Forms.TextBox
+    $info.Multiline = $true
+    $info.ReadOnly = $true
+    $info.ScrollBars = 'Vertical'
+    $info.Location = New-Object System.Drawing.Point(20, 162)
+    $info.Size = New-Object System.Drawing.Size(740, 340)
+    $info.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $info.TextAlign = 'Right'
+    $info.BackColor = Get-Color '#FFFFFF'
+    $dlg.Controls.Add($info)
+    $moveBtn = New-Object System.Windows.Forms.Button
+    $moveBtn.Text = 'أكّد وافتح Steam للنقل'
+    $moveBtn.Location = New-Object System.Drawing.Point(520, 516)
+    $moveBtn.Size = New-Object System.Drawing.Size(240, 44)
+    $moveBtn.FlatStyle = 'Flat'
+    $moveBtn.FlatAppearance.BorderSize = 0
+    $moveBtn.BackColor = Get-Color '#C2410C'
+    $moveBtn.ForeColor = Get-Color '#FFFFFF'
+    $moveBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $moveBtn.Cursor = 'Hand'
+    $dlg.Controls.Add($moveBtn)
+    $verifyBtn = New-Object System.Windows.Forms.Button
+    $verifyBtn.Text = 'خلصت النقل، اتأكد'
+    $verifyBtn.Location = New-Object System.Drawing.Point(300, 516)
+    $verifyBtn.Size = New-Object System.Drawing.Size(200, 44)
+    $verifyBtn.FlatStyle = 'Flat'
+    $verifyBtn.FlatAppearance.BorderSize = 0
+    $verifyBtn.BackColor = Get-Color '#047857'
+    $verifyBtn.ForeColor = Get-Color '#FFFFFF'
+    $verifyBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $verifyBtn.Cursor = 'Hand'
+    $dlg.Controls.Add($verifyBtn)
+    $appsBtn = New-Object System.Windows.Forms.Button
+    $appsBtn.Text = 'إعدادات تطبيقات ويندوز'
+    $appsBtn.Location = New-Object System.Drawing.Point(120, 516)
+    $appsBtn.Size = New-Object System.Drawing.Size(160, 44)
+    $appsBtn.FlatStyle = 'Flat'
+    $appsBtn.BackColor = Get-Color '#FFFFFF'
+    $appsBtn.ForeColor = Get-Color '#0F172A'
+    $appsBtn.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $appsBtn.Cursor = 'Hand'
+    $dlg.Controls.Add($appsBtn)
+    $closeBtn = New-Object System.Windows.Forms.Button
+    $closeBtn.Text = 'إغلاق'
+    $closeBtn.Location = New-Object System.Drawing.Point(20, 516)
+    $closeBtn.Size = New-Object System.Drawing.Size(80, 44)
+    $closeBtn.FlatStyle = 'Flat'
+    $closeBtn.BackColor = Get-Color '#64748B'
+    $closeBtn.ForeColor = Get-Color '#FFFFFF'
+    $closeBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $closeBtn.Cursor = 'Hand'
+    $dlg.Controls.Add($closeBtn)
+    $script:GamesUi = @{ List = $listBox; Info = $info; MoveBtn = $moveBtn }
+    $moveBtn.Add_Click({ Invoke-GamesSteamMove })
+    $verifyBtn.Add_Click({ Invoke-GamesVerify })
+    $appsBtn.Add_Click({
+        try { Start-Process 'ms-settings:appsfeatures' } catch {
+            [System.Windows.Forms.MessageBox]::Show('معرفتش أفتح إعدادات ويندوز. افتحها بنفسك: الإعدادات > التطبيقات > التطبيقات المثبتة.', 'ميزو') | Out-Null
+        }
+    })
+    $closeBtn.Add_Click({ $dlg.Close() })
+    try {
+        Update-GamesDialog
+    } catch {
+        $info.Text = 'حصلت مشكلة وأنا بدور على الألعاب: ' + $_.Exception.Message + "`r`n" + 'كلم ميزو، ومفيش حاجة اتغيرت على جهازك.'
+        Write-Log ('GAMES dialog scan failed: ' + $_.Exception.Message)
+    }
+    $status.Text = 'نافذة نقل الألعاب مفتوحة، اختار لعبة وامشِ على الخطوات.'
+    [void]$dlg.ShowDialog($form)
+    $script:GamesUi = $null
+    $dlg.Dispose()
+}
+
+# --- Updates: check manifest online, ask the user, verify SHA256, backup, swap, rollback on failure ---
+function Invoke-UpdateInstall($Manifest) {
+    $newVersion = [string]$Manifest.version
+    $zipUrl = [string]$Manifest.zipUrl
+    $expectedHash = ([string]$Manifest.sha256).Trim().ToLowerInvariant()
+    if ($zipUrl -notlike 'https://*') {
+        [System.Windows.Forms.MessageBox]::Show('رابط التحديث مش آمن (لازم يبدأ بـ https). وقفت التحديث، كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log 'UPDATE refused: zipUrl is not https'
+        return
+    }
+    if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+        [System.Windows.Forms.MessageBox]::Show('بصمة التحديث ناقصة أو غلط. وقفت التحديث، كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log 'UPDATE refused: bad sha256 in manifest'
+        return
+    }
+    $status.Text = 'بنزّل التحديث ' + $newVersion + '...'
+    $form.Refresh()
+    $zipPath = Join-Path $script:UpdatesDir ('mizo-organizer-' + $newVersion + '.zip')
+    try {
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show('التنزيل فشل. اتأكد من النت وحاول تاني، والبرنامج زي ما هو متغيرش.', 'ميزو') | Out-Null
+        Write-Log ('UPDATE download failed: ' + $_.Exception.Message)
+        $status.Text = 'فشل تنزيل التحديث، البرنامج زي ما هو.'
+        return
+    }
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) {
+        [void](Send-ToRecycleBin $zipPath)
+        [System.Windows.Forms.MessageBox]::Show('بصمة الملف المنزّل مش مطابقة، يعني الملف مش سليم أو اتلعب فيه. رميته في سلة المحذوفات ووقفت التحديث. كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log 'UPDATE refused: sha256 mismatch, downloaded file sent to recycle bin'
+        $status.Text = 'التحديث اترفض عشان البصمة مش مطابقة.'
+        return
+    }
+    $stagingDir = Join-Path $script:UpdatesDir ('staging-' + $newVersion)
+    if (Test-Path -LiteralPath $stagingDir) { [void](Send-ToRecycleBin $stagingDir) }
+    try {
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $stagingDir -Force -ErrorAction Stop
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show('فك ضغط التحديث فشل. البرنامج زي ما هو متغيرش، كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log ('UPDATE extract failed: ' + $_.Exception.Message)
+        return
+    }
+    $stagedVersionFile = Join-Path $stagingDir 'version.txt'
+    $stagedScript = Join-Path $stagingDir 'mizo-organizer.ps1'
+    $stagedLauncher = Join-Path $stagingDir 'launcher.ps1'
+    $stagedVbs = Join-Path $stagingDir 'open-organizer.vbs'
+    $stagedVersion = ''
+    if (Test-Path -LiteralPath $stagedVersionFile) {
+        $stagedVersion = (Get-Content -LiteralPath $stagedVersionFile -Raw -Encoding UTF8).Trim()
+    }
+    if (-not (Test-Path -LiteralPath $stagedScript) -or -not (Test-Path -LiteralPath $stagedLauncher) -or -not (Test-Path -LiteralPath $stagedVbs) -or $stagedVersion -ne $newVersion) {
+        [System.Windows.Forms.MessageBox]::Show('حزمة التحديث ناقصة أو إصدارها مش مطابق. وقفت التحديث والبرنامج زي ما هو، كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log 'UPDATE refused: staging validation failed'
+        return
+    }
+    # Backup the current program before any swap; data\ is never touched.
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $backupDir = Join-Path $script:AppBackupDir ('app-' + $script:Version + '-' + $stamp)
+    try {
+        Copy-Item -LiteralPath $script:AppDir -Destination $backupDir -Recurse -Force -ErrorAction Stop
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show('معرفتش أعمل نسخة احتياطية من البرنامج الحالي، فوقف التحديث عشان سلامتك. كلم ميزو.', 'ميزو') | Out-Null
+        Write-Log ('UPDATE refused: backup failed: ' + $_.Exception.Message)
+        return
+    }
+    Write-Log ('UPDATE approved by user: ' + $script:Version + ' -> ' + $newVersion + ', backup at ' + $backupDir)
+    # A separate updater waits for this window to close, swaps app\ only, verifies, rolls back on failure, relaunches.
+    $updaterPath = Join-Path $script:UpdatesDir 'apply-update.ps1'
+    $updaterCode = @'
+param(
+    [string]$AppDir,
+    [string]$StagingDir,
+    [string]$BackupDir,
+    [string]$ExpectedVersion,
+    [string]$LogFile,
+    [int]$MainPid
+)
+$ErrorActionPreference = 'Continue'
+# v3.1.2: this updater is launched hidden through wscript (open-organizer.vbs
+# -RunScript). Hide the console anyway in case it was started the old way, and
+# report failure with a message box instead of a black window. Success is
+# visible because the program itself reopens.
+try {
+    Add-Type -Name ConsoleWin -Namespace MizoUpdater -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);'
+    [void][MizoUpdater.ConsoleWin]::ShowWindow([MizoUpdater.ConsoleWin]::GetConsoleWindow(), 0)
+} catch { }
+try { Add-Type -AssemblyName System.Windows.Forms } catch { }
+function Show-UpdateBox([string]$Text) {
+    try { [System.Windows.Forms.MessageBox]::Show($Text, 'ميزو - منظم اللاب', 'OK', 'Warning') | Out-Null } catch { }
+}
+function Write-UpdateLog([string]$Text) {
+    $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $Text
+    Add-Content -LiteralPath $LogFile -Value $line -Encoding UTF8
+    Write-Host $Text
+}
+Write-Host 'ميزو بيحدّث منظم اللاب، استنى ثواني...'
+try { Wait-Process -Id $MainPid -Timeout 30 -ErrorAction SilentlyContinue } catch { }
+Start-Sleep -Seconds 1
+$ok = $false
+try {
+    Copy-Item -Path (Join-Path $StagingDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
+    $installedVersion = (Get-Content -LiteralPath (Join-Path $AppDir 'version.txt') -Raw -Encoding UTF8).Trim()
+    if ($installedVersion -eq $ExpectedVersion -and (Test-Path -LiteralPath (Join-Path $AppDir 'mizo-organizer.ps1'))) {
+        $ok = $true
+    }
+} catch {
+    Write-UpdateLog ('UPDATE swap failed: ' + $_.Exception.Message)
+}
+if ($ok) {
+    Write-UpdateLog ('UPDATE installed version ' + $ExpectedVersion)
+    Write-Host 'خلص التحديث، بفتح البرنامج من جديد.'
+} else {
+    Write-Host 'التحديث فشل، برجع للنسخة القديمة...'
+    try {
+        Copy-Item -Path (Join-Path $BackupDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
+        Write-UpdateLog 'UPDATE rolled back to previous version'
+        Write-Host 'رجعت للنسخة القديمة، البرنامج شغال زي ما كان.'
+        Show-UpdateBox 'التحديث ما كملش، فرجعت للنسخة القديمة والبرنامج هيفتح زي ما كان. كلم ميزو لو اتكررت.'
+    } catch {
+        Write-UpdateLog ('UPDATE rollback failed: ' + $_.Exception.Message)
+        Write-Host 'التراجع كمان فشل. كلم ميزو، والنسخة الاحتياطية موجودة في مجلد backup.'
+        Show-UpdateBox 'التحديث والتراجع فشلوا. كلم ميزو، والنسخة الاحتياطية موجودة في مجلد backup جوه مجلد البرنامج.'
+    }
+}
+Start-Sleep -Seconds 1
+try {
+    $vbsFile = Join-Path $AppDir 'open-organizer.vbs'
+    $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if ((Test-Path -LiteralPath $vbsFile) -and (Test-Path -LiteralPath $wscriptExe)) {
+        Start-Process $wscriptExe -ArgumentList @(('"' + $vbsFile + '"')) -ErrorAction Stop
+    } else {
+        $relaunchFile = Join-Path $AppDir 'launcher.ps1'
+        if (-not (Test-Path -LiteralPath $relaunchFile)) { $relaunchFile = Join-Path $AppDir 'mizo-organizer.ps1' }
+        Start-Process powershell -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $relaunchFile + '"'), '-HiddenLaunch') -ErrorAction Stop
+    }
+} catch {
+    Write-UpdateLog ('UPDATE relaunch failed: ' + $_.Exception.Message)
+    Show-UpdateBox 'التحديث خلص بس البرنامج ما فتحش لوحده. دوس على أيقونة «منظم اللاب» على سطح المكتب، ولو ما فتحش كلم ميزو.'
+}
+Start-Sleep -Seconds 3
+'@
+    Set-Content -LiteralPath $updaterPath -Value $updaterCode -Encoding UTF8
+    $vbsFile = Join-Path $script:AppDir 'open-organizer.vbs'
+    $wscriptExe = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if ((Test-Path -LiteralPath $vbsFile) -and (Test-Path -LiteralPath $wscriptExe)) {
+        # Hidden through wscript: no black console window during the update.
+        $args = @(('"' + $vbsFile + '"'), '-RunScript', ('"' + $updaterPath + '"'),
+            '-AppDir', ('"' + $script:AppDir + '"'),
+            '-StagingDir', ('"' + $stagingDir + '"'),
+            '-BackupDir', ('"' + $backupDir + '"'),
+            '-ExpectedVersion', $newVersion,
+            '-LogFile', ('"' + $script:LogFile + '"'),
+            '-MainPid', $PID)
+        Start-Process $wscriptExe -ArgumentList $args
+    } else {
+        $args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"' + $updaterPath + '"'),
+            '-AppDir', ('"' + $script:AppDir + '"'),
+            '-StagingDir', ('"' + $stagingDir + '"'),
+            '-BackupDir', ('"' + $backupDir + '"'),
+            '-ExpectedVersion', $newVersion,
+            '-LogFile', ('"' + $script:LogFile + '"'),
+            '-MainPid', $PID)
+        Start-Process powershell -ArgumentList $args
+    }
+    [System.Windows.Forms.MessageBox]::Show('تمام، التحديث هيتثبت دلوقتي والبرنامج هيقفل ويفتح لوحده بالنسخة الجديدة. إعداداتك وسجلك مش هيتلمسوا.', 'ميزو') | Out-Null
+    $form.Close()
+}
+
+function Check-Update([bool]$Manual) {
+    $url = Get-ManifestUrl
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        if ($Manual) {
+            [System.Windows.Forms.MessageBox]::Show('رابط التحديثات لسه مش مضبوط في البرنامج. أول ما ميزو يجهز مكان النشر، التحديثات هتشتغل من هنا.', 'ميزو') | Out-Null
+        }
+        $status.Text = 'رابط التحديثات لسه مش مضبوط.'
+        return
+    }
+    if ($url -notlike 'https://*') {
+        if ($Manual) {
+            [System.Windows.Forms.MessageBox]::Show('رابط التحديثات المضبوط مش آمن (لازم https). كلم ميزو.', 'ميزو') | Out-Null
+        }
+        Write-Log 'UPDATE check refused: manifest url is not https'
+        return
+    }
+    if ($Manual) { $status.Text = 'بدور على تحديث...'; $form.Refresh() }
+    $manifest = $null
+    try {
+        $manifest = Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+    } catch {
+        if ($Manual) {
+            [System.Windows.Forms.MessageBox]::Show('معرفتش أوصل لملف التحديثات. اتأكد من النت وحاول تاني.', 'ميزو') | Out-Null
+        }
+        $status.Text = 'فحص التحديث فشل، يمكن النت مقطوع.'
+        Write-Log ('UPDATE check failed: ' + $_.Exception.Message)
+        return
+    }
+    $script:Settings.lastUpdateCheck = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+    Save-Settings $script:Settings
+    $remoteVersionText = [string]$manifest.version
+    $remoteVersion = $null
+    $currentVersion = $null
+    try {
+        $remoteVersion = [version]$remoteVersionText
+        $currentVersion = [version]$script:Version
+    } catch {
+        if ($Manual) {
+            [System.Windows.Forms.MessageBox]::Show('ملف التحديثات شكله غلط. كلم ميزو.', 'ميزو') | Out-Null
+        }
+        Write-Log 'UPDATE check refused: unparsable version in manifest'
+        return
+    }
+    if ($remoteVersion -le $currentVersion) {
+        if ($Manual) {
+            [System.Windows.Forms.MessageBox]::Show('انت على أحدث نسخة، إصدار ' + $script:Version + '.', 'ميزو') | Out-Null
+        }
+        $status.Text = 'انت على أحدث نسخة (' + $script:Version + ').'
+        return
+    }
+    if (-not $Manual -and $script:Settings.declinedVersion -eq $remoteVersionText) {
+        $status.Text = 'في تحديث ' + $remoteVersionText + ' وانت أجلته قبل كده. دوس «في تحديث؟» لو غيرت رأيك.'
+        return
+    }
+    $notes = [string]$manifest.notes
+    $message = 'في تحديث جديد لمنظم اللاب.' + "`r`n" +
+        'نسختك الحالية: ' + $script:Version + "`r`n" +
+        'النسخة الجديدة: ' + $remoteVersionText + "`r`n`r`n" +
+        'إيه الجديد:' + "`r`n" + $notes + "`r`n`r`n" +
+        'أنزّل التحديث وأثبته؟ إعداداتك وسجلك مش هيتلمسوا، ولو حصلت مشكلة هرجع للنسخة القديمة لوحدي.'
+    $answer = [System.Windows.Forms.MessageBox]::Show($message, 'في تحديث جديد', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') {
+        $script:Settings.declinedVersion = $remoteVersionText
+        Save-Settings $script:Settings
+        $status.Text = 'أجلت التحديث ' + $remoteVersionText + '. تقدر تثبته أي وقت من زرار «في تحديث؟».'
+        Write-Log ('UPDATE declined by user: ' + $remoteVersionText)
+        return
+    }
+    $script:Settings.declinedVersion = ''
+    Save-Settings $script:Settings
+    Invoke-UpdateInstall $manifest
+}
+
+$btnRefs['scan'].Add_Click({ Invoke-Scan })
+$btnRefs['clean'].Add_Click({
+    if ($script:Proposals.Count -eq 0) { Invoke-Scan }
+    Select-ByAction @('temp', 'cache', 'recycle')
+})
+$btnRefs['move'].Add_Click({
+    if ($script:Proposals.Count -eq 0) { Invoke-Scan }
+    Select-ByAction @('moveD')
+})
+$btnRefs['organize'].Add_Click({
+    if ($script:Proposals.Count -eq 0) { Invoke-Scan }
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        $p = $script:Proposals[$i]
+        $list.SetItemChecked($i, ($p.Action -eq 'backup' -and $p.Path -like '*\Downloads\*'))
+    }
+    $status.Text = 'علّمت على التنزيلات القديمة والمكررة. راجع وبعدين دوس تنفيذ، وهيتنقلوا لمجلد احتياطي مش هيتمسحوا.'
+})
+$btnRefs['games'].Add_Click({ Invoke-GamesMove })
+$btnRefs['undo'].Add_Click({ Invoke-Undo })
+$btnRefs['update'].Add_Click({ Check-Update $true })
+$execBtn.Add_Click({ Invoke-Execute })
+
+Write-Log ('START version ' + $script:Version)
+
+# Quiet update check shortly after opening; it only ever asks, never installs by itself.
+if ($script:Settings.checkOnStartup) {
+    $updateTimer = New-Object System.Windows.Forms.Timer
+    $updateTimer.Interval = 1500
+    $updateTimer.Add_Tick({
+        $updateTimer.Stop()
+        Check-Update $false
+    })
+    $form.Add_Shown({ $updateTimer.Start() })
+}
+
+if ($AutoScan) { $form.Add_Shown({ Invoke-Scan }) }
+[void]$form.ShowDialog()
