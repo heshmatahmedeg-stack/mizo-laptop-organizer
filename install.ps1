@@ -148,11 +148,11 @@ try {
     # Verification: never claim success unless everything is really there.
     Write-Step 'بنراجع إن كل حاجة في مكانها...'
     $missing = @()
-    foreach ($f in @('mizo-organizer.ps1', 'launcher.ps1', 'open-organizer.vbs', 'version.txt', 'config.json')) {
+    foreach ($f in @('mizo-organizer.ps1', 'launcher.ps1', 'open-organizer.vbs', 'version.txt', 'config.json', 'core\MizoOrganizer.Core.psm1', 'plugins\PluginHost.psm1', 'plugins\device-info\plugin.json', 'plugins\device-info\MizoDeviceInfo.psm1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $appDir $f))) { $missing += ('ملف البرنامج ' + $f) }
     }
     # Parse-check both scripts: a code error must fail HERE, loudly, not on first click.
-    foreach ($f in @('mizo-organizer.ps1', 'launcher.ps1')) {
+    foreach ($f in @('mizo-organizer.ps1', 'launcher.ps1', 'core\MizoOrganizer.Core.psm1', 'plugins\PluginHost.psm1', 'plugins\device-info\MizoDeviceInfo.psm1')) {
         $checkTokens = $null
         $checkErrors = $null
         [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $appDir $f), [ref]$checkTokens, [ref]$checkErrors)

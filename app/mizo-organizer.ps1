@@ -15,7 +15,9 @@ if (-not $HiddenLaunch -and $env:MIZO_NO_HIDDEN_RELAUNCH -ne '1') {
         }
     } catch { }
 }
-# Mizo Laptop Organizer v3 - modern interface, same safe logic as v2. Installable, updatable from the internet with user approval only.
+# Mizo Laptop Organizer v3.2 - modern interface plus tools library (Plugins platform:
+# app\core logic module, app\plugins host, 'مواصفات جهازي' first official plugin).
+# Same safe organizer behaviour, settings and data as 3.1.2; updates only with user approval.
 # Safe scan first: nothing deleted or moved without user choice and confirmation.
 # No silent update ever: check -> show notes -> user approves -> download -> verify SHA256 -> backup -> swap -> rollback on failure.
 Add-Type -AssemblyName System.Windows.Forms
@@ -51,7 +53,7 @@ $script:SettingsFile = Join-Path $script:DataDir 'settings.json'
 $script:BackupRoot = Join-Path $env:USERPROFILE 'Mizo-Organizer-Backup'
 $script:Proposals = New-Object System.Collections.ArrayList
 
-$script:Version = '3.1.2'
+$script:Version = '3.2.0'
 $versionFile = Join-Path $script:AppDir 'version.txt'
 if (Test-Path -LiteralPath $versionFile) {
     $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
@@ -237,7 +239,7 @@ $form = New-Object System.Windows.Forms.Form
 $form.Text = 'ميزو - منظم اللاب وتوفير المساحة - إصدار ' + $script:Version
 $form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
 $form.AutoScaleMode = 'Dpi'
-$form.ClientSize = New-Object System.Drawing.Size(980, 656)
+$form.ClientSize = New-Object System.Drawing.Size(980, 708)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
@@ -431,9 +433,277 @@ foreach ($b in $buttons) {
     $btnRefs[$b.Key] = $btn
 }
 
+# --- Tools library (Plugins platform) ---
+# Plugins are discovered from app\plugins\<id>\plugin.json by PluginHost.psm1
+# and appear here automatically - adding a tool needs no UI change. Registry
+# (grants/enabled) and per-plugin logs live in data\, never in app\, so an
+# update replacing app\ cannot wipe the user's permission decisions.
+$script:PluginsRoot = Join-Path $script:AppDir 'plugins'
+$script:PluginRegistryFile = Join-Path $script:DataDir 'plugins-registry.json'
+$script:PluginLogRoot = Join-Path $script:DataDir 'plugin-logs'
+$script:PluginHostLoaded = $false
+$script:PluginHostError = ''
+try {
+    $hostModule = Join-Path $script:PluginsRoot 'PluginHost.psm1'
+    if (-not (Test-Path -LiteralPath $hostModule)) { throw 'ملف مضيف الإضافات مش موجود في حزمة البرنامج.' }
+    Import-Module $hostModule -Force -ErrorAction Stop
+    $script:PluginHostLoaded = $true
+} catch {
+    $script:PluginHostError = $_.Exception.Message
+    Write-Log ('PLUGINS host load failed: ' + $script:PluginHostError)
+}
+function Get-ToolsCatalog {
+    if (-not $script:PluginHostLoaded) { return @() }
+    try {
+        return @(Get-MizoPluginCatalog -PluginsRoot $script:PluginsRoot -RegistryPath $script:PluginRegistryFile)
+    } catch {
+        Write-Log ('PLUGINS catalog failed: ' + $_.Exception.Message)
+        return @()
+    }
+}
+function Get-PermissionArabic([string]$Permission) {
+    switch ($Permission) {
+        'device.read' { return 'قراءة مواصفات الجهاز (قراءة فقط، من غير أي تعديل أو إرسال للإنترنت)' }
+        'storage.read' { return 'قراءة مساحات الأقراص' }
+        'report.export.local' { return 'تصدير تقرير PDF على جهازك في مكان تختاره بنفسك' }
+        'assistant.commands' { return 'استدعاء أوامر الأداة من المساعد الذكي مستقبلاً' }
+        'network.update-check' { return 'فحص تحديثات الأداة من الإنترنت' }
+        default { return $Permission }
+    }
+}
+function Confirm-PluginReady($Plugin) {
+    # Returns $true when the plugin may run: valid, permissions granted by an
+    # approval bound to this plugin+version+permission set, and enabled.
+    if (-not $Plugin.Valid) {
+        [System.Windows.Forms.MessageBox]::Show('تعريف الأداة دي غير صالح ومش هتشتغل:' + "`r`n" + ($Plugin.Problems -join "`r`n"), 'ميزو') | Out-Null
+        return $false
+    }
+    if ($Plugin.Enabled) { return $true }
+    if (@($Plugin.MissingPermissions).Count -gt 0) {
+        $lines = @($Plugin.Permissions | ForEach-Object { '- ' + (Get-PermissionArabic $_) })
+        $message = 'الأداة «' + $Plugin.Name + '» (إصدار ' + $Plugin.Version + ') محتاجة موافقتك على الصلاحيات دي بالذات:' + "`r`n`r`n" +
+            ($lines -join "`r`n") + "`r`n`r`n" +
+            'مفيش صلاحيات عامة، والموافقة مرتبطة بالأداة وإصدارها وصلاحياتها دي بس. توافق؟'
+        $answer = [System.Windows.Forms.MessageBox]::Show($message, 'موافقة على صلاحيات أداة', 'YesNo', 'Question')
+        if ($answer -ne 'Yes') {
+            $status.Text = 'ما وافقتش على صلاحيات «' + $Plugin.Name + '»، فمش هتشتغل.'
+            return $false
+        }
+        try {
+            $approval = New-MizoPluginApproval -PluginId $Plugin.Id -Version $Plugin.Version -Permissions @($Plugin.Permissions)
+            $grant = Grant-MizoPluginPermissions -PluginsRoot $script:PluginsRoot -PluginId $Plugin.Id -Approval $approval -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show('منح الصلاحيات فشل: ' + $_.Exception.Message, 'ميزو') | Out-Null
+            return $false
+        }
+        if (-not $grant.Success) {
+            [System.Windows.Forms.MessageBox]::Show('منح الصلاحيات اترفض: ' + $grant.Error, 'ميزو') | Out-Null
+            return $false
+        }
+        Write-Log ('PLUGINS granted ' + $Plugin.Id + ' v' + $Plugin.Version + ': ' + (@($Plugin.Permissions) -join ','))
+        return $true
+    }
+    # Permissions granted but the user had disabled it: ask before re-enabling.
+    $answer = [System.Windows.Forms.MessageBox]::Show('الأداة «' + $Plugin.Name + '» معطلة حالياً. تفعّلها وتشتغل؟', 'ميزو', 'YesNo', 'Question')
+    if ($answer -ne 'Yes') { return $false }
+    $set = Set-MizoPluginEnabled -PluginsRoot $script:PluginsRoot -PluginId $Plugin.Id -Enabled $true -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+    if (-not $set.Success) {
+        [System.Windows.Forms.MessageBox]::Show('تفعيل الأداة فشل: ' + $set.Error, 'ميزو') | Out-Null
+        return $false
+    }
+    return $true
+}
+function Invoke-ToolPlugin([string]$PluginId) {
+    if (-not $script:PluginHostLoaded) {
+        [System.Windows.Forms.MessageBox]::Show('مكتبة الأدوات مش متاحة: ' + $script:PluginHostError + "`r`n" + 'باقي وظائف البرنامج شغالة عادي. كلم ميزو.', 'ميزو') | Out-Null
+        return
+    }
+    $plugin = @(Get-ToolsCatalog | Where-Object { $_.Id -eq $PluginId }) | Select-Object -First 1
+    if ($null -eq $plugin) {
+        [System.Windows.Forms.MessageBox]::Show('الأداة دي مش موجودة في مكتبة الأدوات.', 'ميزو') | Out-Null
+        return
+    }
+    if (-not (Confirm-PluginReady $plugin)) { return }
+    if ($PluginId -eq 'device-info') {
+        Show-DeviceInfoDialog $plugin
+        return
+    }
+    $commands = @($plugin.Manifest.commands | ForEach-Object { '- ' + $_.title })
+    [System.Windows.Forms.MessageBox]::Show('الأداة «' + $plugin.Name + '» مسجلة ومفعلة.' + "`r`n" + $plugin.Description + "`r`n`r`n" + 'أوامرها:' + "`r`n" + ($commands -join "`r`n"), 'مكتبة الأدوات') | Out-Null
+}
+$script:DeviceInfo = $null
+$script:DeviceAnalysis = $null
+function Show-DeviceInfoDialog($Plugin) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'My Laptop Info - مواصفات جهازي'
+    $dlg.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
+    $dlg.AutoScaleMode = 'Dpi'
+    $dlg.ClientSize = New-Object System.Drawing.Size(900, 640)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedSingle'
+    $dlg.MaximizeBox = $false
+    $dlg.RightToLeft = 'Yes'
+    $dlg.RightToLeftLayout = $false
+    $dlg.BackColor = Get-Color '#F8FAFC'
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    if (Test-Path -LiteralPath $iconFile) {
+        try { $dlg.Icon = New-Object System.Drawing.Icon($iconFile) } catch { }
+    }
+    $head = New-Object System.Windows.Forms.Label
+    $head.Text = 'مواصفات جهازي - فحص قراءة فقط من Windows، من غير إدخال موديل ومن غير إرسال أي بيانات للإنترنت.'
+    $head.Location = New-Object System.Drawing.Point(20, 12)
+    $head.Size = New-Object System.Drawing.Size(860, 26)
+    $head.TextAlign = 'MiddleRight'
+    $head.ForeColor = Get-Color '#0F172A'
+    $head.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $dlg.Controls.Add($head)
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true
+    $box.ReadOnly = $true
+    $box.ScrollBars = 'Vertical'
+    $box.Location = New-Object System.Drawing.Point(20, 46)
+    $box.Size = New-Object System.Drawing.Size(860, 510)
+    $box.BackColor = Get-Color '#FFFFFF'
+    $box.ForeColor = Get-Color '#1E293B'
+    $box.BorderStyle = 'FixedSingle'
+    $box.Font = New-Object System.Drawing.Font('Segoe UI', 11.5)
+    $box.Text = 'دوس «افحص الجهاز الآن» وأنا أقرأ مواصفات جهازك وأعرضها مع تحليل محلي. الأرقام التسلسلية والمعرفات الحساسة محجوبة.'
+    $dlg.Controls.Add($box)
+    $mkBtn = {
+        param([string]$Text, [int]$X, [int]$W, [string]$Back, [string]$Hover)
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $Text
+        $b.Location = New-Object System.Drawing.Point($X, 568)
+        $b.Size = New-Object System.Drawing.Size($W, 48)
+        $b.FlatStyle = 'Flat'
+        $b.FlatAppearance.BorderSize = 0
+        $b.BackColor = Get-Color $Back
+        $b.ForeColor = Get-Color '#FFFFFF'
+        $b.FlatAppearance.MouseOverBackColor = Get-Color $Hover
+        $b.FlatAppearance.MouseDownBackColor = Get-Color $Hover
+        $b.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+        $b.Cursor = 'Hand'
+        Register-Rounded $b 10
+        $dlg.Controls.Add($b)
+        return $b
+    }
+    $scanBtn = & $mkBtn 'افحص الجهاز الآن' 700 180 '#2563EB' '#1D4ED8'
+    $refreshBtn = & $mkBtn 'حدّث المواصفات' 512 180 '#0F766E' '#115E59'
+    $pdfBtn = & $mkBtn 'صدّر تقرير PDF' 324 180 '#C2410C' '#9A3412'
+    $closeBtn = & $mkBtn 'إغلاق' 20 140 '#64748B' '#475569'
+    $doScan = {
+        $box.Text = 'بفحص الجهاز قراءة فقط... استنى شوية.'
+        $dlg.Refresh()
+        $scan = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.scan' -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        if (-not $scan.Success) {
+            $box.Text = 'الفحص فشل: ' + $scan.Error
+            Write-Log ('DEVICE-INFO scan failed: ' + $scan.Error)
+            return $false
+        }
+        $script:DeviceInfo = $scan.Output
+        $analysis = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.analysis' -Arguments @{ Info = $script:DeviceInfo } -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        if ($analysis.Success) { $script:DeviceAnalysis = $analysis.Output } else { $script:DeviceAnalysis = $null }
+        $reportArgs = @{ Info = $script:DeviceInfo }
+        if ($null -ne $script:DeviceAnalysis) { $reportArgs['Analysis'] = $script:DeviceAnalysis }
+        $rep = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.report' -Arguments $reportArgs -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        if (-not $rep.Success) {
+            $box.Text = 'الفحص خلص بس تنسيق التقرير فشل: ' + $rep.Error
+            return $false
+        }
+        $box.Text = (@($rep.Output) -join "`r`n")
+        $box.SelectionStart = 0
+        $box.ScrollToCaret()
+        Write-Log 'DEVICE-INFO scan shown (read-only, identifiers masked)'
+        return $true
+    }
+    $scanBtn.Add_Click({ [void](& $doScan) })
+    $refreshBtn.Add_Click({ [void](& $doScan) })
+    $pdfBtn.Add_Click({
+        if ($null -eq $script:DeviceInfo) {
+            if (-not (& $doScan)) { return }
+        }
+        $save = New-Object System.Windows.Forms.SaveFileDialog
+        $save.Title = 'صدّر تقرير مواصفات جهازي'
+        $save.Filter = 'PDF (*.pdf)|*.pdf'
+        $save.FileName = 'مواصفات-جهازي.pdf'
+        try { $save.InitialDirectory = [Environment]::GetFolderPath('Desktop') } catch { }
+        if ($save.ShowDialog($dlg) -ne 'OK') { return }
+        $path = $save.FileName
+        $overwrite = $false
+        if (Test-Path -LiteralPath $path) {
+            $answer = [System.Windows.Forms.MessageBox]::Show('الملف ده موجود أصلاً:' + "`r`n" + $path + "`r`n`r`n" + 'أستبدله؟', 'ميزو', 'YesNo', 'Warning')
+            if ($answer -ne 'Yes') { return }
+            $overwrite = $true
+        }
+        try {
+            $snapshot = Get-MizoPluginExportSnapshot -Path $path -OverwriteExisting:$overwrite
+            $approval = New-MizoPluginApproval -PluginId 'device-info' -Version $Plugin.Version -Permissions @('device.read', 'report.export.local') -Purpose 'report-export' -Snapshot $snapshot
+            $exportArgs = @{ Info = $script:DeviceInfo; Path = $path }
+            if ($null -ne $script:DeviceAnalysis) { $exportArgs['Analysis'] = $script:DeviceAnalysis }
+            if ($overwrite) { $exportArgs['OverwriteExisting'] = $true }
+            $exp = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.report-pdf' -Arguments $exportArgs -Approval $approval -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show('تصدير التقرير فشل: ' + $_.Exception.Message, 'ميزو') | Out-Null
+            return
+        }
+        if ($exp.Success -and $exp.Output.Success) {
+            [System.Windows.Forms.MessageBox]::Show('التقرير اتصدّر محلياً من غير معرفات حساسة:' + "`r`n" + $path, 'ميزو') | Out-Null
+            Write-Log ('DEVICE-INFO pdf exported: ' + $path)
+        } else {
+            $err = $exp.Error
+            if ([string]::IsNullOrWhiteSpace($err) -and $null -ne $exp.Output) { $err = [string]$exp.Output.Error }
+            [System.Windows.Forms.MessageBox]::Show('تصدير التقرير فشل: ' + $err, 'ميزو') | Out-Null
+        }
+    })
+    $closeBtn.Add_Click({ $dlg.Close() })
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+$toolsLabel = New-Object System.Windows.Forms.Label
+$toolsLabel.Text = 'مكتبة الأدوات:'
+$toolsLabel.Location = New-Object System.Drawing.Point(828, 212)
+$toolsLabel.Size = New-Object System.Drawing.Size(132, 44)
+$toolsLabel.TextAlign = 'MiddleRight'
+$toolsLabel.ForeColor = Get-Color '#0F172A'
+$toolsLabel.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($toolsLabel)
+$toolX = 816
+$toolsCatalog = @(Get-ToolsCatalog)
+if ($toolsCatalog.Count -eq 0) {
+    $none = New-Object System.Windows.Forms.Label
+    $none.Text = 'مفيش أدوات متاحة حالياً.'
+    $none.Location = New-Object System.Drawing.Point(20, 212)
+    $none.Size = New-Object System.Drawing.Size(796, 44)
+    $none.TextAlign = 'MiddleRight'
+    $none.ForeColor = Get-Color '#64748B'
+    $form.Controls.Add($none)
+}
+foreach ($tool in $toolsCatalog) {
+    $toolBtn = New-Object System.Windows.Forms.Button
+    if ($tool.Id -eq 'device-info') { $toolBtn.Text = 'مواصفات جهازي' } else { $toolBtn.Text = $tool.Name }
+    $toolBtn.Location = New-Object System.Drawing.Point(($toolX - 220), 212)
+    $toolBtn.Size = New-Object System.Drawing.Size(220, 44)
+    $toolBtn.FlatStyle = 'Flat'
+    $toolBtn.FlatAppearance.BorderSize = 0
+    $toolBtn.BackColor = Get-Color '#0E7490'
+    $toolBtn.ForeColor = Get-Color '#FFFFFF'
+    $toolBtn.FlatAppearance.MouseOverBackColor = Get-Color '#155E75'
+    $toolBtn.FlatAppearance.MouseDownBackColor = Get-Color '#155E75'
+    $toolBtn.Font = New-Object System.Drawing.Font('Segoe UI', 12.5, [System.Drawing.FontStyle]::Bold)
+    $toolBtn.Cursor = 'Hand'
+    $toolBtn.Name = $tool.Id
+    Register-Rounded $toolBtn 10
+    $toolTip.SetToolTip($toolBtn, ($tool.Description + ' (إصدار ' + $tool.Version + ' - ' + $tool.Category + ')'))
+    $toolBtn.Add_Click({ param($sender, $e) Invoke-ToolPlugin ([string]$sender.Name) })
+    $form.Controls.Add($toolBtn)
+    $toolX = $toolX - 228
+    if ($toolX -lt 240) { break }
+}
+
+
 $reportLabel = New-Object System.Windows.Forms.Label
 $reportLabel.Text = 'نتيجة الفحص:'
-$reportLabel.Location = New-Object System.Drawing.Point(20, 210)
+$reportLabel.Location = New-Object System.Drawing.Point(20, 262)
 $reportLabel.Size = New-Object System.Drawing.Size(940, 20)
 $reportLabel.TextAlign = 'MiddleRight'
 $reportLabel.ForeColor = Get-Color '#0F172A'
@@ -444,7 +714,7 @@ $report = New-Object System.Windows.Forms.TextBox
 $report.Multiline = $true
 $report.ReadOnly = $true
 $report.ScrollBars = 'Vertical'
-$report.Location = New-Object System.Drawing.Point(20, 232)
+$report.Location = New-Object System.Drawing.Point(20, 284)
 $report.Size = New-Object System.Drawing.Size(940, 170)
 $report.BackColor = Get-Color '#FFFFFF'
 $report.ForeColor = Get-Color '#1E293B'
@@ -455,7 +725,7 @@ $form.Controls.Add($report)
 
 $listLabel = New-Object System.Windows.Forms.Label
 $listLabel.Text = 'الاقتراحات (علّم على اللي توافق عليه بس):'
-$listLabel.Location = New-Object System.Drawing.Point(20, 406)
+$listLabel.Location = New-Object System.Drawing.Point(20, 458)
 $listLabel.Size = New-Object System.Drawing.Size(940, 20)
 $listLabel.TextAlign = 'MiddleRight'
 $listLabel.ForeColor = Get-Color '#0F172A'
@@ -463,7 +733,7 @@ $listLabel.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawi
 $form.Controls.Add($listLabel)
 
 $list = New-Object System.Windows.Forms.CheckedListBox
-$list.Location = New-Object System.Drawing.Point(20, 428)
+$list.Location = New-Object System.Drawing.Point(20, 480)
 $list.Size = New-Object System.Drawing.Size(940, 170)
 $list.CheckOnClick = $true
 $list.BackColor = Get-Color '#FFFFFF'
@@ -475,7 +745,7 @@ $form.Controls.Add($list)
 
 $execBtn = New-Object System.Windows.Forms.Button
 $execBtn.Text = 'نفّذ اللي علّمت عليه'
-$execBtn.Location = New-Object System.Drawing.Point(700, 604)
+$execBtn.Location = New-Object System.Drawing.Point(700, 656)
 $execBtn.Size = New-Object System.Drawing.Size(260, 44)
 $execBtn.FlatStyle = 'Flat'
 $execBtn.FlatAppearance.BorderSize = 0
@@ -490,7 +760,7 @@ $toolTip.SetToolTip($execBtn, 'هيسألك تأكيد الأول، والمسح
 $form.Controls.Add($execBtn)
 
 $statusPanel = New-Object System.Windows.Forms.Panel
-$statusPanel.Location = New-Object System.Drawing.Point(20, 604)
+$statusPanel.Location = New-Object System.Drawing.Point(20, 656)
 $statusPanel.Size = New-Object System.Drawing.Size(664, 44)
 $statusPanel.BackColor = Get-Color '#F8FAFC'
 $statusPanel.Add_Paint($script:CardPaint)
@@ -1296,7 +1566,10 @@ function Invoke-UpdateInstall($Manifest) {
     if (Test-Path -LiteralPath $stagedVersionFile) {
         $stagedVersion = (Get-Content -LiteralPath $stagedVersionFile -Raw -Encoding UTF8).Trim()
     }
-    if (-not (Test-Path -LiteralPath $stagedScript) -or -not (Test-Path -LiteralPath $stagedLauncher) -or -not (Test-Path -LiteralPath $stagedVbs) -or $stagedVersion -ne $newVersion) {
+    $stagedCore = Join-Path $stagingDir 'core\MizoOrganizer.Core.psm1'
+    $stagedHost = Join-Path $stagingDir 'plugins\PluginHost.psm1'
+    $stagedDevice = Join-Path $stagingDir 'plugins\device-info\plugin.json'
+    if (-not (Test-Path -LiteralPath $stagedScript) -or -not (Test-Path -LiteralPath $stagedLauncher) -or -not (Test-Path -LiteralPath $stagedVbs) -or -not (Test-Path -LiteralPath $stagedCore) -or -not (Test-Path -LiteralPath $stagedHost) -or -not (Test-Path -LiteralPath $stagedDevice) -or $stagedVersion -ne $newVersion) {
         [System.Windows.Forms.MessageBox]::Show('حزمة التحديث ناقصة أو إصدارها مش مطابق. وقفت التحديث والبرنامج زي ما هو، كلم ميزو.', 'ميزو') | Out-Null
         Write-Log 'UPDATE refused: staging validation failed'
         return
@@ -1346,6 +1619,13 @@ try { Wait-Process -Id $MainPid -Timeout 30 -ErrorAction SilentlyContinue } catc
 Start-Sleep -Seconds 1
 $ok = $false
 try {
+    foreach ($sub in @('core', 'plugins')) {
+        $stagedSub = Join-Path $StagingDir $sub
+        $appSub = Join-Path $AppDir $sub
+        if ((Test-Path -LiteralPath $stagedSub) -and (Test-Path -LiteralPath $appSub)) {
+            Remove-Item -LiteralPath $appSub -Recurse -Force -ErrorAction Stop
+        }
+    }
     Copy-Item -Path (Join-Path $StagingDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
     $installedVersion = (Get-Content -LiteralPath (Join-Path $AppDir 'version.txt') -Raw -Encoding UTF8).Trim()
     if ($installedVersion -eq $ExpectedVersion -and (Test-Path -LiteralPath (Join-Path $AppDir 'mizo-organizer.ps1'))) {
@@ -1360,6 +1640,12 @@ if ($ok) {
 } else {
     Write-Host 'التحديث فشل، برجع للنسخة القديمة...'
     try {
+        foreach ($sub in @('core', 'plugins')) {
+            $appSub = Join-Path $AppDir $sub
+            if ((Test-Path -LiteralPath $appSub) -and -not (Test-Path -LiteralPath (Join-Path $BackupDir $sub))) {
+                Remove-Item -LiteralPath $appSub -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
         Copy-Item -Path (Join-Path $BackupDir '*') -Destination $AppDir -Recurse -Force -ErrorAction Stop
         Write-UpdateLog 'UPDATE rolled back to previous version'
         Write-Host 'رجعت للنسخة القديمة، البرنامج شغال زي ما كان.'
