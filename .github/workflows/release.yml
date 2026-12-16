@@ -21,7 +21,7 @@ jobs:
           VERSION="$(tr -d '\357\273\277\r\n ' < app/version.txt)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           ZIP="mizo-organizer-${VERSION}.zip"
-          (cd app && zip -X "../${ZIP}" mizo-organizer.ps1 launcher.ps1 open-organizer.vbs version.txt config.json)
+          (cd app && zip -r -X "../${ZIP}" mizo-organizer.ps1 launcher.ps1 open-organizer.vbs version.txt config.json core plugins)
           SHA="$(sha256sum "$ZIP" | cut -d' ' -f1)"
           NOTES="$(cat release-notes.txt)"
           python3 - "$VERSION" "$ZIP" "$SHA" "$NOTES" <<'PYEOF'
