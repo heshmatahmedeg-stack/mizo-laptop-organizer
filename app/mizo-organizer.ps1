@@ -15,7 +15,7 @@ if (-not $HiddenLaunch -and $env:MIZO_NO_HIDDEN_RELAUNCH -ne '1') {
         }
     } catch { }
 }
-# Mizo Laptop Organizer v3.3 - professional RTL platform interface (sidebar sections:
+# Mizo Laptop Organizer v3.4 - professional RTL platform interface (sidebar sections:
 # organizer, tools library, device info, app store coming soon) plus tools library (Plugins platform:
 # app\core logic module, app\plugins host, 'مواصفات جهازي' first official plugin).
 # Same safe organizer behaviour, settings and data as 3.1.2; updates only with user approval.
@@ -54,7 +54,7 @@ $script:SettingsFile = Join-Path $script:DataDir 'settings.json'
 $script:BackupRoot = Join-Path $env:USERPROFILE 'Mizo-Organizer-Backup'
 $script:Proposals = New-Object System.Collections.ArrayList
 
-$script:Version = '3.3.0'
+$script:Version = '3.4.0'
 $versionFile = Join-Path $script:AppDir 'version.txt'
 if (Test-Path -LiteralPath $versionFile) {
     $v = (Get-Content -LiteralPath $versionFile -Raw -Encoding UTF8).Trim()
@@ -128,6 +128,8 @@ function Load-Settings {
         checkOnStartup = $true
         declinedVersion = ''
         lastUpdateCheck = ''
+        quietMode = $false
+        uiMode = 'advanced'
     }
     if (Test-Path -LiteralPath $script:SettingsFile) {
         try {
@@ -137,13 +139,24 @@ function Load-Settings {
                     $loaded | Add-Member -NotePropertyName $prop -NotePropertyValue $defaults.$prop
                 }
             }
+            # v3.4 fields fail safe: only a real boolean true enables quiet
+            # mode (the string 'false' must never read as true), and uiMode
+            # is only ever 'simple' or 'advanced' (default keeps the old UI).
+            $loaded.quietMode = ($loaded.quietMode -is [bool] -and $loaded.quietMode)
+            if ($loaded.uiMode -ne 'simple') { $loaded.uiMode = 'advanced' }
             return $loaded
         } catch { return $defaults }
     }
     return $defaults
 }
 function Save-Settings($Settings) {
-    $Settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $script:SettingsFile -Encoding UTF8
+    try {
+        $Settings | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $script:SettingsFile -Encoding UTF8 -ErrorAction Stop
+        return $true
+    } catch {
+        Write-Log ('SETTINGS save failed: ' + $_.Exception.Message)
+        return $false
+    }
 }
 $script:Settings = Load-Settings
 function Get-ManifestUrl {
@@ -548,6 +561,82 @@ function Invoke-ToolPlugin([string]$PluginId) {
 }
 $script:DeviceInfo = $null
 $script:DeviceAnalysis = $null
+function Get-DeviceCardLines($Info) {
+    # Summary lines for the PNG card. Deliberately no serial numbers,
+    # MAC/UUID, user name or network identifiers. Mirrored in core.
+    $lines = New-Object System.Collections.ArrayList
+    $add = { param([string]$Label, $Value) if (-not [string]::IsNullOrWhiteSpace([string]$Value)) { [void]$lines.Add($Label + ': ' + [string]$Value) } }
+    if ($null -eq $Info) { return @($lines) }
+    & $add 'الجهاز' (([string]$Info.System.Manufacturer + ' ' + [string]$Info.System.Model).Trim())
+    & $add 'المعالج' $Info.Cpu.Name
+    if ($Info.Cpu.Cores) { & $add 'الأنوية' $Info.Cpu.Cores }
+    if ($Info.Memory.TotalGB) { & $add 'الرام' ([string]$Info.Memory.TotalGB + ' جيجا') }
+    foreach ($g in @($Info.Gpu)) { & $add 'كارت الشاشة' $g.Name }
+    foreach ($d in @($Info.Disks)) { & $add 'التخزين' (([string]$d.Model + ' - ' + [string]$d.SizeGB + ' جيجا').Trim()) }
+    foreach ($v in @($Info.Volumes)) { & $add ('قرص ' + [string]$v.Drive) ('فاضي ' + [string]$v.FreeGB + ' من ' + [string]$v.SizeGB + ' جيجا') }
+    & $add 'ويندوز' (([string]$Info.Windows.Caption + ' ' + [string]$Info.Windows.Version).Trim())
+    foreach ($d in @($Info.Display)) { & $add 'الشاشة' $d.Resolution }
+    if ($Info.Battery.Present -and $Info.Battery.HealthPercent) { & $add 'صحة البطارية' ([string]$Info.Battery.HealthPercent + '%') }
+    return @($lines)
+}
+function Export-DeviceCardPng($Owner) {
+    # Local PNG card with the program logo/name and date. The user picks
+    # the save location; nothing is sent anywhere.
+    if ($null -eq $script:DeviceInfo) { return }
+    $save = New-Object System.Windows.Forms.SaveFileDialog
+    $save.Title = 'صدّر صورة مواصفات جهازي'
+    $save.Filter = 'PNG (*.png)|*.png'
+    $save.FileName = 'مواصفات-جهازي.png'
+    $save.OverwritePrompt = $true
+    try { $save.InitialDirectory = [Environment]::GetFolderPath('Desktop') } catch { }
+    if ($save.ShowDialog($Owner) -ne 'OK') { return }
+    $path = $save.FileName
+    $lines = @(Get-DeviceCardLines $script:DeviceInfo)
+    $width = 1200
+    $height = 300 + ($lines.Count * 48)
+    $bitmap = New-Object System.Drawing.Bitmap($width, $height)
+    try {
+        $g = [System.Drawing.Graphics]::FromImage($bitmap)
+        try {
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $bg = New-Object System.Drawing.SolidBrush (Get-Color '#121417')
+            $g.FillRectangle($bg, 0, 0, $width, $height); $bg.Dispose()
+            $cardRect = New-Object System.Drawing.Rectangle(40, 40, ($width - 80), ($height - 80))
+            $cardPath = New-RoundedPath $cardRect 24
+            $cardBrush = New-Object System.Drawing.SolidBrush (Get-Color '#1C1F24')
+            $g.FillPath($cardBrush, $cardPath); $cardBrush.Dispose(); $cardPath.Dispose()
+            $accent = New-Object System.Drawing.SolidBrush (Get-Color '#06B6D4')
+            $g.FillRectangle($accent, 40, 40, ($width - 80), 8); $accent.Dispose()
+            if (Test-Path -LiteralPath $iconFile) {
+                try {
+                    $logo = (New-Object System.Drawing.Icon($iconFile, 72, 72)).ToBitmap()
+                    $g.DrawImage($logo, ($width - 152), 72, 72, 72)
+                    $logo.Dispose()
+                } catch { }
+            }
+            $rtl = [System.Windows.Forms.TextFormatFlags]::Right -bor [System.Windows.Forms.TextFormatFlags]::RightToLeft -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
+            $titleFont = New-Object System.Drawing.Font($script:UiFont, 30, [System.Drawing.FontStyle]::Bold)
+            $subFont = New-Object System.Drawing.Font($script:UiFont, 16)
+            $lineFont = New-Object System.Drawing.Font($script:UiFont, 19)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, 'منظم اللاب - مواصفات جهازي', $titleFont, (New-Object System.Drawing.Rectangle(80, 72, ($width - 260), 56)), (Get-Color '#FFFFFF'), $rtl)
+            $stamp = 'تاريخ الفحص: ' + (Get-Date -Format 'yyyy-MM-dd') + ' - إصدار البرنامج ' + $script:Version
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $stamp, $subFont, (New-Object System.Drawing.Rectangle(80, 132, ($width - 260), 36)), (Get-Color '#9CA3AF'), $rtl)
+            $y = 196
+            foreach ($line in $lines) {
+                [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$line, $lineFont, (New-Object System.Drawing.Rectangle(80, $y, ($width - 160), 44)), (Get-Color '#E5E7EB'), $rtl)
+                $y += 48
+            }
+            [System.Windows.Forms.TextRenderer]::DrawText($g, 'بطاقة محلية من غير معرفات حساسة، وما اتبعتش لأي مكان.', $subFont, (New-Object System.Drawing.Rectangle(80, ($height - 96), ($width - 160), 36)), (Get-Color '#9CA3AF'), $rtl)
+            $titleFont.Dispose(); $subFont.Dispose(); $lineFont.Dispose()
+        } finally { $g.Dispose() }
+        $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show('تصدير الصورة فشل: ' + $_.Exception.Message, 'ميزو') | Out-Null
+        return
+    } finally { $bitmap.Dispose() }
+    [System.Windows.Forms.MessageBox]::Show('صورة المواصفات اتحفظت على جهازك:' + "`r`n" + $path, 'ميزو') | Out-Null
+    Write-Log ('DEVICE-INFO png card exported: ' + $path)
+}
 function Show-DeviceInfoDialog($Plugin) {
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = 'My Laptop Info - مواصفات جهازي'
@@ -605,7 +694,8 @@ function Show-DeviceInfoDialog($Plugin) {
     $scanBtn = & $mkBtn 'افحص الجهاز الآن' 700 180 '#2563EB' '#1D4ED8'
     $refreshBtn = & $mkBtn 'حدّث المواصفات' 512 180 '#0F766E' '#115E59'
     $pdfBtn = & $mkBtn 'صدّر تقرير PDF' 324 180 '#C2410C' '#9A3412'
-    $closeBtn = & $mkBtn 'إغلاق' 20 140 '#64748B' '#475569'
+    $pngBtn = & $mkBtn 'صدّر صورة المواصفات' 160 152 '#7C3AED' '#6D28D9'
+    $closeBtn = & $mkBtn 'إغلاق' 20 132 '#64748B' '#475569'
     $doScan = {
         $box.Text = 'بفحص الجهاز قراءة فقط... استنى شوية.'
         $dlg.Refresh()
@@ -669,6 +759,12 @@ function Show-DeviceInfoDialog($Plugin) {
             if ([string]::IsNullOrWhiteSpace($err) -and $null -ne $exp.Output) { $err = [string]$exp.Output.Error }
             [System.Windows.Forms.MessageBox]::Show('تصدير التقرير فشل: ' + $err, 'ميزو') | Out-Null
         }
+    })
+    $pngBtn.Add_Click({
+        if ($null -eq $script:DeviceInfo) {
+            if (-not (& $doScan)) { return }
+        }
+        Export-DeviceCardPng $dlg
     })
     $closeBtn.Add_Click({ $dlg.Close() })
     [void]$dlg.ShowDialog($form)
@@ -760,6 +856,112 @@ $list.BorderStyle = 'FixedSingle'
 $list.ItemHeight = 26
 $list.Font = New-Object System.Drawing.Font($script:UiFont, 12)
 $form.Controls.Add($list)
+
+# v3.4 advanced-mode toolbar: real sorting/selection/path options.
+# Hidden in simple mode; safety logic is identical in both modes.
+$script:ShowPaths = $false
+$advBar = New-Object System.Windows.Forms.Panel
+$advBar.Location = New-Object System.Drawing.Point(20, 632)
+$advBar.Size = New-Object System.Drawing.Size(924, 40)
+$advBar.BackColor = Get-Color '#121417'
+$form.Controls.Add($advBar)
+function New-AdvButton([string]$Text, [int]$X, [int]$W) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $Text
+    $b.Location = New-Object System.Drawing.Point($X, 2)
+    $b.Size = New-Object System.Drawing.Size($W, 36)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+    $b.BackColor = Get-Color '#1C1F24'
+    $b.ForeColor = Get-Color '#F9FAFB'
+    $b.FlatAppearance.MouseOverBackColor = Get-Color '#242932'
+    $b.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+    $b.Cursor = 'Hand'
+    Register-Rounded $b 8
+    $advBar.Controls.Add($b)
+    return $b
+}
+$sortSizeBtn = New-AdvButton 'رتّب بالحجم' 784 140
+$sortTypeBtn = New-AdvButton 'رتّب بالنوع' 634 140
+$selectAllBtn = New-AdvButton 'علّم على الكل' 484 140
+$clearAllBtn = New-AdvButton 'شيل كل العلامات' 324 150
+$pathsCheck = New-Object System.Windows.Forms.CheckBox
+$pathsCheck.Text = 'إظهار المسارات الكاملة'
+$pathsCheck.Location = New-Object System.Drawing.Point(60, 4)
+$pathsCheck.Size = New-Object System.Drawing.Size(250, 32)
+$pathsCheck.TextAlign = 'MiddleRight'
+$pathsCheck.ForeColor = Get-Color '#F9FAFB'
+$pathsCheck.BackColor = Get-Color '#121417'
+$pathsCheck.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+$advBar.Controls.Add($pathsCheck)
+$script:AdvControls = @($sortSizeBtn, $sortTypeBtn, $selectAllBtn, $clearAllBtn, $pathsCheck)
+
+# v3.4 duplicate preview: read-only thumbnail for a selected duplicate
+# image, with keep/move wording. Failures are ignored silently.
+$previewPanel = New-Object System.Windows.Forms.Panel
+$previewPanel.Location = New-Object System.Drawing.Point(20, 528)
+$previewPanel.Size = New-Object System.Drawing.Size(330, 136)
+$previewPanel.BackColor = Get-Color '#1C1F24'
+$previewPanel.Visible = $false
+Register-Rounded $previewPanel 10
+$form.Controls.Add($previewPanel)
+$previewPic = New-Object System.Windows.Forms.PictureBox
+$previewPic.Location = New-Object System.Drawing.Point(196, 8)
+$previewPic.Size = New-Object System.Drawing.Size(124, 96)
+$previewPic.SizeMode = 'Zoom'
+$previewPic.BackColor = Get-Color '#121417'
+$previewPanel.Controls.Add($previewPic)
+$previewLabel = New-Object System.Windows.Forms.Label
+$previewLabel.Location = New-Object System.Drawing.Point(8, 8)
+$previewLabel.Size = New-Object System.Drawing.Size(180, 96)
+$previewLabel.TextAlign = 'TopRight'
+$previewLabel.ForeColor = Get-Color '#E5E7EB'
+$previewLabel.BackColor = Get-Color '#1C1F24'
+$previewLabel.Font = New-Object System.Drawing.Font($script:UiFont, 10.5)
+$previewPanel.Controls.Add($previewLabel)
+$previewCloseBtn = New-Object System.Windows.Forms.Button
+$previewCloseBtn.Text = 'اقفل المعاينة'
+$previewCloseBtn.Location = New-Object System.Drawing.Point(196, 106)
+$previewCloseBtn.Size = New-Object System.Drawing.Size(124, 24)
+$previewCloseBtn.FlatStyle = 'Flat'
+$previewCloseBtn.FlatAppearance.BorderSize = 1
+$previewCloseBtn.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+$previewCloseBtn.BackColor = Get-Color '#242932'
+$previewCloseBtn.ForeColor = Get-Color '#F9FAFB'
+$previewCloseBtn.Font = New-Object System.Drawing.Font($script:UiFont, 10.5, [System.Drawing.FontStyle]::Bold)
+$previewCloseBtn.Cursor = 'Hand'
+$previewPanel.Controls.Add($previewCloseBtn)
+$previewCloseBtn.Add_Click({ $previewPanel.Visible = $false })
+function Show-DuplicatePreview($Proposal) {
+    $previewPanel.Visible = $false
+    if ($null -eq $Proposal -or [string]::IsNullOrWhiteSpace([string]$Proposal.KeepPath)) { return }
+    $ext = [IO.Path]::GetExtension([string]$Proposal.Path).ToLowerInvariant()
+    if ($ext -notin @('.jpg', '.jpeg', '.png', '.gif', '.bmp')) { return }
+    if ([long]$Proposal.Size -gt 25MB) { return }
+    try {
+        # Read through a stream copy so the file itself is never locked.
+        $bytes = [IO.File]::ReadAllBytes([string]$Proposal.Path)
+        $stream = New-Object IO.MemoryStream(, $bytes)
+        $img = [System.Drawing.Image]::FromStream($stream)
+        $scale = [math]::Min(248 / [math]::Max(1, $img.Width), 192 / [math]::Max(1, $img.Height))
+        $thumbW = [math]::Max(1, [int][math]::Round($img.Width * $scale))
+        $thumbH = [math]::Max(1, [int][math]::Round($img.Height * $scale))
+        $thumb = New-Object System.Drawing.Bitmap($img, $thumbW, $thumbH)
+        $img.Dispose(); $stream.Dispose()
+        if ($null -ne $previewPic.Image) { $previewPic.Image.Dispose() }
+        $previewPic.Image = $thumb
+        $previewLabel.Text = 'نسخة مكررة مقترح نقلها لمجلد احتياطي.' + "`r`n" + 'النسخة المقترح الاحتفاظ بها:' + "`r`n" + [string]$Proposal.KeepPath
+        $previewPanel.Visible = $true
+        $previewPanel.BringToFront()
+        $sidebar.BringToFront()
+    } catch { $previewPanel.Visible = $false }
+}
+$list.Add_SelectedIndexChanged({
+    $idx = $list.SelectedIndex
+    if ($idx -ge 0 -and $idx -lt $script:Proposals.Count) { Show-DuplicatePreview $script:Proposals[$idx] }
+    else { $previewPanel.Visible = $false }
+})
 
 $execBtn = New-Object System.Windows.Forms.Button
 $execBtn.Text = 'نفّذ اللي علّمت عليه'
@@ -923,7 +1125,7 @@ function Show-Section([string]$Key) {
     }
     # Organizer controls must not stay tabbable/live under a covering page.
     $mainEnabled = ($Key -eq 'organizer')
-    foreach ($c in @($btnRefs.Values) + @($report, $list, $execBtn)) {
+    foreach ($c in @($btnRefs.Values) + @($report, $list, $execBtn) + @($script:AdvControls)) {
         $c.Enabled = $mainEnabled
         $c.TabStop = $mainEnabled
     }
@@ -1016,6 +1218,55 @@ $safetyText.BackColor = [System.Drawing.Color]::Transparent
 $safetyText.Font = New-Object System.Drawing.Font($script:UiFont, 11.5)
 $safetyCard.Controls.Add($safetyText)
 
+# v3.4 toggles: quiet (game/work) mode and simple/advanced UI mode.
+# Both persist in data\settings.json; confirmations and critical errors
+# are never muted, only toasts and the gentle drive alert are.
+function New-SidebarToggle([int]$Y) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Location = New-Object System.Drawing.Point(20, $Y)
+    $b.Size = New-Object System.Drawing.Size(180, 36)
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 1
+    $b.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+    $b.BackColor = Get-Color '#1C1F24'
+    $b.ForeColor = Get-Color '#F9FAFB'
+    $b.FlatAppearance.MouseOverBackColor = Get-Color '#242932'
+    $b.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+    $b.Cursor = 'Hand'
+    Register-Rounded $b 8
+    $sidebar.Controls.Add($b)
+    return $b
+}
+$quietBtn = New-SidebarToggle 338
+$modeBtn = New-SidebarToggle 380
+function Update-ToggleLabels {
+    if ($script:Settings.quietMode) { $quietBtn.Text = 'الوضع الصامت: شغال' }
+    else { $quietBtn.Text = 'الوضع الصامت: مقفول' }
+    if ($script:Settings.uiMode -eq 'simple') { $modeBtn.Text = 'الواجهة: مبسطة' }
+    else { $modeBtn.Text = 'الواجهة: متقدمة' }
+}
+$toolTip.SetToolTip($quietBtn, 'بيكتم الإشعارات والتنبيهات غير الحرجة وقت اللعب أو الشغل. تأكيدات المسح والنقل والأخطاء الحرجة هتفضل تظهر دايماً.')
+$toolTip.SetToolTip($modeBtn, 'المبسطة بتخفي الخيارات المتقدمة وتبقي الأزرار الأساسية. المتقدمة بتظهر فرز الاقتراحات وتحديد الكل وتفاصيل المسارات.')
+$quietBtn.Add_Click({
+    $script:Settings.quietMode = (-not $script:Settings.quietMode)
+    $saved = Save-Settings $script:Settings
+    Update-ToggleLabels
+    if (-not $saved) { $status.Text = 'الوضع الصامت اتبدل دلوقتي بس ما قدرتش أحفظه في الإعدادات، فممكن ما يفضلش بعد إعادة الفتح.'; Write-Log ('SETTINGS quietMode=' + $script:Settings.quietMode + ' (save failed)'); return }
+    if ($script:Settings.quietMode) { $status.Text = 'الوضع الصامت اشتغل: مفيش إشعارات غير حرجة، والتأكيدات والأخطاء الحرجة هتظهر زي ما هي.' }
+    else { $status.Text = 'الوضع الصامت اتقفل، الإشعارات رجعت.' }
+    Write-Log ('SETTINGS quietMode=' + $script:Settings.quietMode)
+})
+$modeBtn.Add_Click({
+    if ($script:Settings.uiMode -eq 'simple') { $script:Settings.uiMode = 'advanced' }
+    else { $script:Settings.uiMode = 'simple' }
+    $saved = Save-Settings $script:Settings
+    Update-ToggleLabels
+    Apply-UiMode
+    if (-not $saved) { $status.Text = 'الواجهة اتبدلت دلوقتي بس ما قدرتش أحفظ اختيارها في الإعدادات، فممكن ما يفضلش بعد إعادة الفتح.' }
+    Write-Log ('SETTINGS uiMode=' + $script:Settings.uiMode)
+})
+Update-ToggleLabels
+
 # Top notification bar (instead of popups for minor feedback) with auto-hide.
 $toast = New-Object System.Windows.Forms.Panel
 $toast.Location = New-Object System.Drawing.Point(20, 88)
@@ -1035,12 +1286,91 @@ $toast.Controls.Add($toastLabel)
 $toastTimer = New-Object System.Windows.Forms.Timer
 $toastTimer.Interval = 3500
 $toastTimer.Add_Tick({ $toastTimer.Stop(); $toast.Visible = $false })
-function Show-Toast([string]$Text) {
+function Show-Toast([string]$Text, [bool]$Critical = $false) {
+    # Quiet mode mutes non-critical toasts only; the status line still
+    # carries the message so nothing is silently lost.
+    if ($script:Settings.quietMode -and -not $Critical) { $status.Text = $Text; return }
     $toastLabel.Text = $Text
     $toast.Visible = $true
     $toast.BringToFront()
     $sidebar.BringToFront()
     $toastTimer.Stop(); $toastTimer.Start()
+}
+
+# v3.4 smart drive alert: calm banner when C or D is nearly full
+# (>=85% used OR under 10GB free). Shown at most once per session, its
+# button only starts the normal read-only scan, nothing runs by itself.
+$script:DriveAlertShown = $false
+$alertPanel = New-Object System.Windows.Forms.Panel
+$alertPanel.Location = New-Object System.Drawing.Point(20, 88)
+$alertPanel.Size = New-Object System.Drawing.Size(924, 44)
+$alertPanel.BackColor = Get-Color '#3A2E12'
+$alertPanel.Visible = $false
+Register-Rounded $alertPanel 8
+$form.Controls.Add($alertPanel)
+$alertLabel = New-Object System.Windows.Forms.Label
+$alertLabel.Location = New-Object System.Drawing.Point(300, 4)
+$alertLabel.Size = New-Object System.Drawing.Size(608, 36)
+$alertLabel.TextAlign = 'MiddleRight'
+$alertLabel.ForeColor = Get-Color '#FEF3C7'
+$alertLabel.BackColor = [System.Drawing.Color]::Transparent
+$alertLabel.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+$alertPanel.Controls.Add($alertLabel)
+$alertScanBtn = New-Object System.Windows.Forms.Button
+$alertScanBtn.Text = 'افحص دلوقتي'
+$alertScanBtn.Location = New-Object System.Drawing.Point(150, 6)
+$alertScanBtn.Size = New-Object System.Drawing.Size(140, 32)
+$alertScanBtn.FlatStyle = 'Flat'
+$alertScanBtn.FlatAppearance.BorderSize = 0
+$alertScanBtn.BackColor = Get-Color '#2563EB'
+$alertScanBtn.ForeColor = Get-Color '#FFFFFF'
+$alertScanBtn.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+$alertScanBtn.Cursor = 'Hand'
+Register-Rounded $alertScanBtn 8
+$alertPanel.Controls.Add($alertScanBtn)
+$alertCloseBtn = New-Object System.Windows.Forms.Button
+$alertCloseBtn.Text = 'تمام، فهمت'
+$alertCloseBtn.Location = New-Object System.Drawing.Point(12, 6)
+$alertCloseBtn.Size = New-Object System.Drawing.Size(128, 32)
+$alertCloseBtn.FlatStyle = 'Flat'
+$alertCloseBtn.FlatAppearance.BorderSize = 1
+$alertCloseBtn.FlatAppearance.BorderColor = Get-Color '#92400E'
+$alertCloseBtn.BackColor = Get-Color '#3A2E12'
+$alertCloseBtn.ForeColor = Get-Color '#FEF3C7'
+$alertCloseBtn.Font = New-Object System.Drawing.Font($script:UiFont, 11.5, [System.Drawing.FontStyle]::Bold)
+$alertCloseBtn.Cursor = 'Hand'
+Register-Rounded $alertCloseBtn 8
+$alertPanel.Controls.Add($alertCloseBtn)
+$alertScanBtn.Add_Click({ $alertPanel.Visible = $false; Invoke-Scan })
+$alertCloseBtn.Add_Click({ $alertPanel.Visible = $false })
+function Get-DriveAlertText {
+    # Pure threshold logic mirrored in core (Get-MizoDriveAlert) and tests.
+    $notes = @()
+    foreach ($letter in @('C', 'D')) {
+        $d = Get-PSDrive -Name $letter -ErrorAction SilentlyContinue
+        if ($null -eq $d -or $null -eq $d.Free -or $null -eq $d.Used) { continue }
+        $free = [double]$d.Free; $total = $free + [double]$d.Used
+        if ($total -le 0) { continue }
+        $exactPct = ([double]$d.Used) * 100 / $total
+        $pct = [math]::Round($exactPct)
+        if ($exactPct -ge 85 -or $free -lt 10GB) {
+            $notes += ('قرص ' + $letter + ' ممتلئ ' + $pct + '% والفاضي ' + ('{0:N1}' -f ($free / 1GB)) + ' جيجا')
+        }
+    }
+    if ($notes.Count -eq 0) { return '' }
+    return ('خد بالك: ' + ($notes -join '، و') + '. تنظيف المؤقتات والكاش ممكن يفضي مساحة، والفحص قراءة فقط.')
+}
+function Show-DriveAlertIfNeeded {
+    if ($script:DriveAlertShown) { return }
+    $text = Get-DriveAlertText
+    if ([string]::IsNullOrWhiteSpace($text)) { return }
+    $script:DriveAlertShown = $true
+    if ($script:Settings.quietMode) { $status.Text = $text; return }
+    $alertLabel.Text = $text
+    $alertPanel.Visible = $true
+    $alertPanel.BringToFront()
+    $sidebar.BringToFront()
+    Write-Log 'DRIVE-ALERT shown once this session'
 }
 
 # Sidebar bottom: update status/action (same approved update flow as main button).
@@ -1094,18 +1424,45 @@ $copyBtn.Add_Click({
     Show-Toast 'بفحص الجهاز قراءة فقط عشان أنسخ التقرير...'
     $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
     $scan = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.scan' -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
-    if (-not $scan.Success) { Show-Toast ('الفحص فشل: ' + $scan.Error); return }
+    if (-not $scan.Success) { Show-Toast ('الفحص فشل: ' + $scan.Error) $true; return }
     $script:DeviceInfo = $scan.Output
     $analysis = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.analysis' -Arguments @{ Info = $script:DeviceInfo } -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
     $reportArgs = @{ Info = $script:DeviceInfo }
     if ($analysis.Success) { $script:DeviceAnalysis = $analysis.Output; $reportArgs['Analysis'] = $script:DeviceAnalysis }
     $rep = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.report' -Arguments $reportArgs -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
-    if (-not $rep.Success) { Show-Toast ('تنسيق التقرير فشل: ' + $rep.Error); return }
+    if (-not $rep.Success) { Show-Toast ('تنسيق التقرير فشل: ' + $rep.Error) $true; return }
     try { [System.Windows.Forms.Clipboard]::SetText((@($rep.Output) -join "`r`n")) }
-    catch { Show-Toast 'الحافظة مشغولة، جرّب النسخ تاني.'; return }
+    catch { Show-Toast 'الحافظة مشغولة، جرّب النسخ تاني.' $true; return }
     foreach ($bentoLabel in @($script:BentoLabels)) { $bentoLabel.Text = 'تم فحصها، والتفاصيل في التقرير المنسوخ.' }
     Show-Toast 'التقرير اتنسخ، من غير معرفات حساسة.'
     Write-Log 'DEVICE-INFO report copied to clipboard (identifiers masked)'
+})
+
+$pngPageBtn = New-Object System.Windows.Forms.Button
+$pngPageBtn.Text = 'صدّر صورة المواصفات'
+$pngPageBtn.Location = New-Object System.Drawing.Point(204, 196)
+$pngPageBtn.Size = New-Object System.Drawing.Size(220, 48)
+$pngPageBtn.FlatStyle = 'Flat'
+$pngPageBtn.FlatAppearance.BorderSize = 1
+$pngPageBtn.FlatAppearance.BorderColor = Get-Color '#2A2E35'
+$pngPageBtn.BackColor = Get-Color '#242932'
+$pngPageBtn.ForeColor = Get-Color '#F9FAFB'
+$pngPageBtn.FlatAppearance.MouseOverBackColor = Get-Color '#2A2E35'
+$pngPageBtn.Font = New-Object System.Drawing.Font($script:UiFont, 13, [System.Drawing.FontStyle]::Bold)
+$pngPageBtn.Cursor = 'Hand'
+Register-Rounded $pngPageBtn 8
+$deviceCard.Controls.Add($pngPageBtn)
+$pngPageBtn.Add_Click({
+    $plugin = @(Get-ToolsCatalog | Where-Object { $_.Id -eq 'device-info' }) | Select-Object -First 1
+    if ($null -eq $plugin -or -not (Confirm-PluginReady $plugin)) { return }
+    if ($null -eq $script:DeviceInfo) {
+        Show-Toast 'بفحص الجهاز قراءة فقط عشان أعمل صورة المواصفات...'
+        $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+        $scan = Invoke-MizoPluginCommand -PluginsRoot $script:PluginsRoot -PluginId 'device-info' -CommandId 'device.scan' -RegistryPath $script:PluginRegistryFile -LogRoot $script:PluginLogRoot
+        if (-not $scan.Success) { Show-Toast ('الفحص فشل: ' + $scan.Error) $true; return }
+        $script:DeviceInfo = $scan.Output
+    }
+    Export-DeviceCardPng $form
 })
 
 Show-Section 'organizer'
@@ -1152,11 +1509,90 @@ $form.Add_Shown({ Fit-FormToScreen })
 
 Update-DriveCards
 
-function Add-Proposal([string]$Category, [string]$Title, [long]$Size, [string]$Action, [string]$Path, [string]$Extra) {
-    $item = [PSCustomObject]@{ Category = $Category; Title = $Title; Size = $Size; Action = $Action; Path = $Path; Extra = $Extra }
-    [void]$script:Proposals.Add($item)
-    [void]$list.Items.Add('[' + $Category + '] ' + $Title + '  -  ' + (Format-Size $Size))
+function Format-ProposalText($Item) {
+    $text = '[' + $Item.Category + '] ' + $Item.Title + '  -  ' + (Format-Size ([long]$Item.Size))
+    if ($script:ShowPaths -and -not [string]::IsNullOrWhiteSpace([string]$Item.Path) -and $Item.Title -notlike ('*' + $Item.Path + '*')) {
+        $text += '  -  ' + $Item.Path
+    }
+    return $text
 }
+$script:DuplicateKeepPaths = @{}
+function Add-Proposal([string]$Category, [string]$Title, [long]$Size, [string]$Action, [string]$Path, [string]$Extra, [string]$KeepPath = '') {
+    # Never propose the same file twice, whatever the action: with
+    # select-all, one file must never be moved AND recycled in one run.
+    if (-not [string]::IsNullOrWhiteSpace($Path)) {
+        foreach ($existing in $script:Proposals) {
+            if ($existing.Path -eq $Path) { return }
+        }
+        # A duplicate's suggested keep copy is never itself proposed for
+        # recycling or moving to D in the same scan.
+        if ($Action -in @('broken', 'moveD') -and $script:DuplicateKeepPaths.ContainsKey($Path.ToLowerInvariant())) { return }
+    }
+    $item = [PSCustomObject]@{ Category = $Category; Title = $Title; Size = $Size; Action = $Action; Path = $Path; Extra = $Extra; KeepPath = $KeepPath }
+    [void]$script:Proposals.Add($item)
+    [void]$list.Items.Add((Format-ProposalText $item))
+}
+function Refresh-ProposalList {
+    # Rebuilds list rows from Proposals, preserving checked items by
+    # object identity so sorting/path toggling never changes a choice.
+    $checked = @()
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        if ($list.GetItemChecked($i)) { $checked += $script:Proposals[$i] }
+    }
+    $list.Items.Clear()
+    foreach ($item in $script:Proposals) { [void]$list.Items.Add((Format-ProposalText $item)) }
+    for ($i = 0; $i -lt $script:Proposals.Count; $i++) {
+        $list.SetItemChecked($i, ($checked -contains $script:Proposals[$i]))
+    }
+}
+function Sort-Proposals([string]$Mode) {
+    if ($script:Proposals.Count -lt 2) { return }
+    if ($Mode -eq 'size') { $sorted = @($script:Proposals | Sort-Object Size -Descending) }
+    else { $sorted = @($script:Proposals | Sort-Object Category, Action, @{ Expression = 'Size'; Descending = $true }) }
+    $checked = @()
+    for ($i = 0; $i -lt $list.Items.Count; $i++) {
+        if ($list.GetItemChecked($i)) { $checked += $script:Proposals[$i] }
+    }
+    $script:Proposals.Clear()
+    foreach ($item in $sorted) { [void]$script:Proposals.Add($item) }
+    $list.Items.Clear()
+    foreach ($item in $script:Proposals) { [void]$list.Items.Add((Format-ProposalText $item)) }
+    for ($i = 0; $i -lt $script:Proposals.Count; $i++) {
+        $list.SetItemChecked($i, ($checked -contains $script:Proposals[$i]))
+    }
+    $status.Text = 'اترتّبت الاقتراحات، وعلاماتك زي ما هي من غير تغيير.'
+}
+function Apply-UiMode([bool]$Announce = $true) {
+    # Simple mode keeps the basic buttons and hides advanced options;
+    # advanced mode shows them. Nothing here changes safety logic.
+    $advanced = ($script:Settings.uiMode -ne 'simple')
+    $advBar.Visible = $advanced
+    if (-not $advanced -and $script:ShowPaths) {
+        $script:ShowPaths = $false
+        $pathsCheck.Checked = $false
+        Refresh-ProposalList
+    }
+    if ($advanced) { $list.Height = 100 } else { $list.Height = 136 }
+    $btnRefs['games'].Visible = $advanced
+    $btnRefs['organize'].Visible = $advanced
+    if (-not $Announce) { return }
+    if ($advanced) { $status.Text = 'الواجهة المتقدمة: فرز وتحديد الكل وإظهار المسارات تحت الاقتراحات.' }
+    else { $status.Text = 'الواجهة المبسطة: الأزرار الأساسية بس. تقدر ترجع للمتقدمة من الشريط الجانبي.' }
+}
+$sortSizeBtn.Add_Click({ Sort-Proposals 'size' })
+$sortTypeBtn.Add_Click({ Sort-Proposals 'type' })
+$selectAllBtn.Add_Click({
+    for ($i = 0; $i -lt $list.Items.Count; $i++) { $list.SetItemChecked($i, $true) }
+    $status.Text = 'علّمت على كل الاقتراحات. راجعها كويس قبل التنفيذ، التنفيذ لسه هيطلب تأكيدك.'
+})
+$clearAllBtn.Add_Click({
+    for ($i = 0; $i -lt $list.Items.Count; $i++) { $list.SetItemChecked($i, $false) }
+    $status.Text = 'شلت كل العلامات.'
+})
+$pathsCheck.Add_CheckedChanged({
+    $script:ShowPaths = $pathsCheck.Checked
+    Refresh-ProposalList
+})
 function Select-ByAction([string[]]$Actions) {
     for ($i = 0; $i -lt $list.Items.Count; $i++) {
         $list.SetItemChecked($i, ($Actions -contains $script:Proposals[$i].Action))
@@ -1168,10 +1604,90 @@ function Select-ByAction([string[]]$Actions) {
     $status.Text = 'الخطة: ' + $count + ' إجراء، الحجم الكلي ' + (Format-Size $total) + '. راجع العلامات وبعدين دوس تنفيذ.'
 }
 
+function Get-FileSha256([string]$Path) {
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '') }
+            finally { $sha.Dispose() }
+        } finally { $stream.Dispose() }
+    } catch { return '' }
+}
+function Select-KeepCopy($Copies, [string]$DownloadsPath) {
+    # Keep suggestion: outside Downloads first, then newest, then the
+    # shortest path. Mirrored in core (Select-MizoDuplicateKeep) + tests.
+    $downloadsPrefix = ''
+    if ($DownloadsPath) { $downloadsPrefix = $DownloadsPath.TrimEnd('\') + '\' }
+    $ranked = @($Copies | Sort-Object `
+        @{ Expression = { if ($downloadsPrefix -and $_.FullName.StartsWith($downloadsPrefix, [StringComparison]::OrdinalIgnoreCase)) { 1 } else { 0 } } }, `
+        @{ Expression = 'LastWriteTime'; Descending = $true }, `
+        @{ Expression = { $_.FullName.Length } })
+    return $ranked[0]
+}
+function Test-BrokenFile($File) {
+    # Very conservative, read-only "does not work" check. Returns
+    # 'broken:<reason>', 'ok', or 'unverified' (locked/unreadable/unknown:
+    # never called broken on a guess). Unknown extensions are never
+    # judged, and protected/system paths are excluded by the caller.
+    try {
+        if ([long]$File.Length -eq 0) { return 'broken:ملف حجمه صفر، مفيهوش أي محتوى' }
+        $ext = [IO.Path]::GetExtension($File.FullName).ToLowerInvariant()
+        if ($ext -eq '.lnk') {
+            try {
+                $shell = New-Object -ComObject WScript.Shell
+                $target = [string]$shell.CreateShortcut($File.FullName).TargetPath
+            } catch { return 'unverified' }
+            if ([string]::IsNullOrWhiteSpace($target)) { return 'unverified' }
+            # Network/UNC, variable or relative targets cannot be verified safely.
+            if ($target.StartsWith('\\') -or $target.Contains('%')) { return 'unverified' }
+            if ($target -notmatch '^[a-zA-Z]:\\') { return 'unverified' }
+            if (-not (Test-Path -LiteralPath $target)) { return 'broken:اختصار هدفه مش موجود: ' + $target }
+            return 'ok'
+        }
+        $signatures = @{
+            '.jpg' = @(0xFF, 0xD8, 0xFF); '.jpeg' = @(0xFF, 0xD8, 0xFF)
+            '.png' = @(0x89, 0x50, 0x4E, 0x47); '.gif' = @(0x47, 0x49, 0x46, 0x38)
+            '.bmp' = @(0x42, 0x4D); '.pdf' = @(0x25, 0x50, 0x44, 0x46)
+            '.zip' = @(0x50, 0x4B); '.exe' = @(0x4D, 0x5A)
+        }
+        if (-not $signatures.ContainsKey($ext)) { return 'ok' }
+        $expected = @($signatures[$ext])
+        # The PDF spec allows the %PDF header within the first 1024 bytes.
+        $want = $expected.Count
+        if ($ext -eq '.pdf') { $want = 1024 }
+        try {
+            $stream = [IO.File]::OpenRead($File.FullName)
+            try {
+                $buffer = New-Object byte[] $want
+                $read = $stream.Read($buffer, 0, $want)
+            } finally { $stream.Dispose() }
+        } catch { return 'unverified' }
+        if ($ext -eq '.pdf') {
+            for ($i = 0; $i -le $read - $expected.Count; $i++) {
+                $match = $true
+                for ($j = 0; $j -lt $expected.Count; $j++) {
+                    if ($buffer[$i + $j] -ne $expected[$j]) { $match = $false; break }
+                }
+                if ($match) { return 'ok' }
+            }
+            return 'broken:ترويسة الملف مش مطابقة لامتداده، غالباً تالف أو الامتداد غلط'
+        }
+        if ($read -lt $expected.Count) { return 'broken:ملف أصغر من ترويسة نوعه، غالباً تالف أو ناقص' }
+        for ($i = 0; $i -lt $expected.Count; $i++) {
+            if ($buffer[$i] -ne $expected[$i]) {
+                return 'broken:ترويسة الملف مش مطابقة لامتداده، غالباً تالف أو الامتداد غلط'
+            }
+        }
+        return 'ok'
+    } catch { return 'unverified' }
+}
+
 function Invoke-Scan {
     $status.Text = 'بفحص... استنى شوية.'
     $form.Refresh()
     $script:Proposals.Clear()
+    $script:DuplicateKeepPaths = @{}
     $list.Items.Clear()
     Update-DriveCards
     $lines = New-Object System.Collections.ArrayList
@@ -1247,14 +1763,68 @@ function Invoke-Scan {
             Add-Proposal 'يحتاج مراجعة' ('تنزيل قديم: ' + $_.Name + ' (هيتنقل لمجلد احتياطي)') ([long]$_.Length) 'backup' $_.FullName ''
         }
 
-    # Review: duplicates by name + size (> 1 MB), keep first copy
+    # Review: duplicates by name + size (> 1 MB), confirmed by SHA256
+    # before anything is proposed. Same name+size with different content
+    # is NOT a duplicate. Keep suggestion: newest / outside Downloads;
+    # extra copies only move to the backup folder on user confirmation.
+    $status.Text = 'بفحص: المكررات وبأكدها بالبصمة...'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $dupGroups = 0; $dupUnverified = 0
     $groups = $allFiles | Where-Object { $_.Length -gt 1MB } | Group-Object { $_.Name.ToLowerInvariant() + '|' + $_.Length } |
         Where-Object { $_.Count -gt 1 }
     foreach ($g in $groups) {
-        $copies = @($g.Group)
-        for ($i = 1; $i -lt $copies.Count; $i++) {
-            Add-Proposal 'يحتاج مراجعة' ('نسخة مكررة: ' + $copies[$i].FullName + ' (هيتنقل لمجلد احتياطي)') ([long]$copies[$i].Length) 'backup' $copies[$i].FullName ''
+        $byHash = @{}
+        foreach ($copy in @($g.Group)) {
+            $hash = Get-FileSha256 $copy.FullName
+            if ([string]::IsNullOrWhiteSpace($hash)) { $dupUnverified++; continue }
+            if (-not $byHash.ContainsKey($hash)) { $byHash[$hash] = @() }
+            $byHash[$hash] += $copy
         }
+        foreach ($hash in $byHash.Keys) {
+            $copies = @($byHash[$hash])
+            if ($copies.Count -lt 2) { continue }
+            $dupGroups++
+            $keep = Select-KeepCopy $copies $downloads
+            $script:DuplicateKeepPaths[$keep.FullName.ToLowerInvariant()] = $true
+            foreach ($copy in $copies) {
+                if ($copy.FullName -eq $keep.FullName) { continue }
+                Add-Proposal 'يحتاج مراجعة' ('نسخة مكررة مؤكدة بالبصمة (مقترح نقلها لاحتياطي): ' + $copy.FullName + ' - النسخة المقترح الاحتفاظ بها: ' + $keep.FullName) ([long]$copy.Length) 'backup' $copy.FullName '' $keep.FullName
+            }
+        }
+    }
+    if ($dupGroups -gt 0) {
+        [void]$lines.Add('')
+        [void]$lines.Add('مكررات مؤكدة بالبصمة: ' + $dupGroups + ' مجموعة. كل اقتراح مكتوب فيه النسخة المقترح الاحتفاظ بها (الأحدث وخارج التنزيلات)، والباقي بيتنقل لمجلد احتياطي بس لو علّمت وأكدت.')
+    }
+    if ($dupUnverified -gt 0) {
+        [void]$lines.Add('ملحوظة: ' + $dupUnverified + ' ملف مرشح للتكرار ما قدرناش نقرأ بصمته (مقفل أو مشغول)، فما اقترحناش أي إجراء عليه.')
+    }
+
+    # Review: files that do not work (conservative, read-only detection).
+    # Zero-byte, dead shortcuts, known-extension header mismatch only.
+    # Locked/unreadable/unknown files are reported as unverified, never
+    # proposed. Deletion, if the user confirms, is Recycle Bin only.
+    $status.Text = 'بفحص: الملفات اللي مش شغالة...'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    $brokenCount = 0; $brokenShown = 0; $brokenUnverified = 0
+    foreach ($file in $allFiles) {
+        if (Test-ProtectedPath $file.FullName) { continue }
+        $verdict = Test-BrokenFile $file
+        if ($verdict -eq 'unverified') { $brokenUnverified++; continue }
+        if ($verdict.StartsWith('broken:')) {
+            $brokenCount++
+            if ($brokenShown -lt 30) {
+                $reason = $verdict.Substring(7)
+                $beforeCount = $script:Proposals.Count
+                Add-Proposal 'يحتاج مراجعة' ('ملف مش شغال: ' + $file.FullName + ' - ' + $reason + ' (لسلة المحذوفات لو أكدت)') ([long]$file.Length) 'broken' $file.FullName ''
+                if ($script:Proposals.Count -gt $beforeCount) { $brokenShown++ }
+            }
+        }
+    }
+    if ($brokenCount -gt 0 -or $brokenUnverified -gt 0) {
+        [void]$lines.Add('')
+        $brokenLine = 'ملفات مش شغالة (فحص محافظ): لقينا ' + $brokenCount + '، والمعروض في القائمة تحت أول ' + $brokenShown + ' منهم بس عشان القائمة ما تطولش، و' + $brokenUnverified + ' ملف ما قدرناش نتحقق منه (مقفل أو مشغول أو اختصار هدفه شبكة أو نسبي) فما اقترحناش عليه حاجة. الأنواع غير المعروفة مش بنحكم عليها أصلاً. المسح لو أكدته بيروح سلة المحذوفات بس، مفيش مسح نهائي.'
+        [void]$lines.Add($brokenLine)
     }
 
     # Move large files to D
@@ -1422,7 +1992,52 @@ function Invoke-Scan {
     [void]$lines.Add('مفيش حاجة اتمسحت أو اتنقلت. علّم على اللي توافق عليه وبعدين دوس تنفيذ.')
     $report.Text = ($lines -join "`r`n")
     $status.Text = 'خلص الفحص. الاقتراحات تحت، اختار بنفسك.'
+    $previewPanel.Visible = $false
     Write-Log 'SCAN done'
+    Show-DriveAlertIfNeeded
+}
+
+function Test-DeepClean($Selected) {
+    # Restore-point boundary: system temp/cache/recycle-bin emptying, or
+    # a wide batch (10+ items). A few simple moves/backups skip it so it
+    # never becomes nagging. Mirrored in core + tests.
+    if (@($Selected).Count -ge 10) { return $true }
+    foreach ($s in @($Selected)) {
+        if ($s.Action -in @('temp', 'cache', 'recycle')) { return $true }
+    }
+    return $false
+}
+function Confirm-RestorePoint($Selected) {
+    # Returns $true to proceed with execution, $false to cancel it.
+    # Never claims a restore point that was not verified.
+    if (-not (Test-DeepClean $Selected)) { return $true }
+    $answer = [System.Windows.Forms.MessageBox]::Show('التنفيذ ده فيه تنظيف عميق (مؤقتات أو كاش أو تفريغ سلة، أو عدد كبير). تحب أعمل نقطة استعادة ويندوز الأول باسم البرنامج والتاريخ، عشان تقدر ترجع لو حصلت مشكلة؟' + "`r`n`r`n" + 'نعم: اعمل نقطة الاستعادة وكمل. لا: كمل من غيرها. إلغاء: وقّف التنفيذ كله.', 'نقطة استعادة قبل التنظيف العميق', 'YesNoCancel', 'Question')
+    if ($answer -eq 'Cancel') { $status.Text = 'اتلغى التنفيذ، مفيش حاجة اتغيرت.'; return $false }
+    if ($answer -eq 'No') { Write-Log 'RESTORE-POINT declined by user'; return $true }
+    $description = 'منظم اللاب قبل تنظيف عميق - ' + (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    $status.Text = 'بعمل نقطة استعادة ويندوز... ممكن تاخد شوية.'
+    $form.Refresh(); [System.Windows.Forms.Application]::DoEvents()
+    try {
+        Checkpoint-Computer -Description $description -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+    } catch {
+        Write-Log ('RESTORE-POINT failed: ' + $_.Exception.Message)
+        $retry = [System.Windows.Forms.MessageBox]::Show('نقطة الاستعادة ما اتعملتش. السبب اللي ويندوز قاله:' + "`r`n" + $_.Exception.Message + "`r`n`r`n" + 'أسباب معروفة: البرنامج مش شغال بصلاحيات مسؤول، أو حماية النظام مقفولة، أو في نقطة استعادة حديثة وويندوز مانع واحدة تانية دلوقتي.' + "`r`n`r`n" + 'تكمل التنفيذ من غير نقطة استعادة؟', 'نقطة الاستعادة تعذرت', 'YesNo', 'Warning')
+        return ($retry -eq 'Yes')
+    }
+    # Verify instead of assuming: the newest point must carry our name.
+    $verified = $false
+    try {
+        $latest = Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object CreationTime -Descending | Select-Object -First 1
+        if ($null -ne $latest -and ([string]$latest.Description) -eq $description) { $verified = $true }
+    } catch { }
+    if ($verified) {
+        Write-Log ('RESTORE-POINT created and verified: ' + $description)
+        $status.Text = 'نقطة الاستعادة اتعملت واتأكدنا منها. بنكمل التنفيذ.'
+        return $true
+    }
+    Write-Log 'RESTORE-POINT requested but could not be verified'
+    $retry = [System.Windows.Forms.MessageBox]::Show('طلبت من ويندوز يعمل نقطة الاستعادة، بس ما قدرتش أتأكد إنها اتعملت فعلاً، فمش هادّعي إنها موجودة. تكمل التنفيذ ولا تلغي؟', 'نقطة الاستعادة غير مؤكدة', 'YesNo', 'Warning')
+    return ($retry -eq 'Yes')
 }
 
 function Invoke-Execute {
@@ -1438,10 +2053,11 @@ function Invoke-Execute {
     foreach ($s in $selected) { $total += $s.Size }
     $planLines = @('هتنفذ ' + $selected.Count + ' إجراء بحجم كلي ' + (Format-Size $total) + ':', '')
     foreach ($s in $selected) { $planLines += ('- [' + $s.Category + '] ' + $s.Title + ' (' + (Format-Size ([long]$s.Size)) + ')') }
-    $planLines += @('', 'المسح هيروح سلة المحذوفات أو مجلد احتياطي، مش مسح نهائي صامت.', 'متأكد؟')
+    $planLines += @('', 'المسح هيروح سلة المحذوفات أو مجلد احتياطي. الاستثناء الوحيد: تفريغ سلة المحذوفات نفسه مسح نهائي، وهيطلب تأكيد إضافي لوحده قبل ما يحصل.', 'متأكد؟')
     $plan = $planLines -join "`r`n"
     $answer = [System.Windows.Forms.MessageBox]::Show($plan, 'تأكيد قبل التنفيذ', 'YesNo', 'Question')
     if ($answer -ne 'Yes') { $status.Text = 'اتلغى التنفيذ، مفيش حاجة اتغيرت.'; return }
+    if (-not (Confirm-RestorePoint $selected)) { return }
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
     $backupDir = Join-Path $script:BackupRoot $stamp
@@ -1469,6 +2085,10 @@ function Invoke-Execute {
                 if ($confirm -eq 'Yes') {
                     try { Clear-RecycleBin -Force -ErrorAction Stop; $ok = $true; Write-Log 'RECYCLE BIN emptied by user confirmation' } catch { $ok = $false }
                 }
+            }
+            'broken' {
+                if (Send-ToRecycleBin $s.Path) { $ok = $true }
+                Write-Log ('BROKEN to recycle bin: ' + $s.Path)
             }
             'backup' {
                 $dest = Move-Safe $s.Path $backupDir
@@ -2104,6 +2724,11 @@ function Check-Update([bool]$Manual) {
         $status.Text = 'في تحديث ' + $remoteVersionText + ' وانت أجلته قبل كده. دوس «في تحديث؟» لو غيرت رأيك.'
         return
     }
+    if (-not $Manual -and $script:Settings.quietMode) {
+        $status.Text = 'في تحديث ' + $remoteVersionText + ' متاح. الوضع الصامت شغال فمش هزعجك بيه دلوقتي، دوس «في تحديث؟» وقت ما تحب.'
+        Write-Log ('UPDATE available but quiet mode muted the startup prompt: ' + $remoteVersionText)
+        return
+    }
     $notes = [string]$manifest.notes
     $message = 'في تحديث جديد لمنظم اللاب.' + "`r`n" +
         'نسختك الحالية: ' + $script:Version + "`r`n" +
@@ -2145,7 +2770,12 @@ $btnRefs['undo'].Add_Click({ Invoke-Undo })
 $btnRefs['update'].Add_Click({ Check-Update $true })
 $execBtn.Add_Click({ Invoke-Execute })
 
+Apply-UiMode $false
 Write-Log ('START version ' + $script:Version)
+$alertTimer = New-Object System.Windows.Forms.Timer
+$alertTimer.Interval = 900
+$alertTimer.Add_Tick({ $alertTimer.Stop(); Show-DriveAlertIfNeeded })
+$form.Add_Shown({ $alertTimer.Start() })
 
 # Quiet update check shortly after opening; it only ever asks, never installs by itself.
 if ($script:Settings.checkOnStartup) {

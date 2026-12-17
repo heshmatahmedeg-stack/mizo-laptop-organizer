@@ -1065,6 +1065,8 @@ function Get-MizoSettings {
         checkOnStartup    = $true
         declinedVersion   = ''
         lastUpdateCheck   = ''
+        quietMode         = $false
+        uiMode            = 'advanced'
     }
     if (Test-Path -LiteralPath $SettingsFile) {
         try {
@@ -1084,6 +1086,10 @@ function Get-MizoSettings {
             if (-not (Test-MizoVersionString -Version ([string]$loaded.declinedVersion))) {
                 $loaded.declinedVersion = ''
             }
+            # v3.4 fields fail safe, exactly like the UI: only a real
+            # boolean true enables quiet mode; uiMode is simple/advanced.
+            $loaded.quietMode = ($loaded.quietMode -is [bool] -and $loaded.quietMode)
+            if ($loaded.uiMode -ne 'simple') { $loaded.uiMode = 'advanced' }
             return $loaded
         } catch { return $defaults }
     }
@@ -1401,7 +1407,8 @@ function Get-MizoDuplicates {
         [Parameter(ParameterSetName = 'Paths')][string[]]$Paths,
         [Parameter(ParameterSetName = 'Files')][array]$Files,
         [long]$MinSizeBytes = 1MB,
-        [string[]]$KeepPriorityPaths
+        [string[]]$KeepPriorityPaths,
+        [string]$DownloadsPath = ''
     )
     $all = @()
     if ($PSCmdlet.ParameterSetName -eq 'Files') {
@@ -1464,6 +1471,14 @@ function Get-MizoDuplicates {
         }
         foreach ($hash in $byHash.Keys) {
             $copies = @($byHash[$hash] | Sort-Object Rank, Order)
+            if ($DownloadsPath) {
+                # v3.4 keep rule (same as the UI): outside Downloads first,
+                # then newest. Select-MizoDuplicateKeep is defined below;
+                # PowerShell resolves it at call time.
+                $keepFile = Select-MizoDuplicateKeep -Copies @($copies | ForEach-Object { $_.File }) -DownloadsPath $DownloadsPath
+                $copies = @(@($copies | Where-Object { $_.File.FullName -eq $keepFile.FullName }) +
+                            @($copies | Where-Object { $_.File.FullName -ne $keepFile.FullName }))
+            }
             if ($copies.Count -lt 2) { continue }
             $extra = @()
             foreach ($copy in $copies[1..($copies.Count - 1)]) {
@@ -1868,10 +1883,13 @@ function Invoke-MizoScan {
             }
     }
 
-    # Review: confirmed duplicates, keep the first copy
-    foreach ($dup in @(Get-MizoDuplicates -Files $allFiles -KeepPriorityPaths $userFolders)) {
+    # Review: confirmed duplicates; keep suggestion is outside Downloads
+    # first, then newest (v3.4 rule, same as the UI).
+    $dupDownloads = $downloads
+    if (-not $dupDownloads -and $UserProfile) { $dupDownloads = Join-Path $UserProfile 'Downloads' }
+    foreach ($dup in @(Get-MizoDuplicates -Files $allFiles -KeepPriorityPaths $userFolders -DownloadsPath ([string]$dupDownloads))) {
         foreach ($extraPath in $dup.Duplicates) {
-            & $addProposal 'يحتاج مراجعة' 'Review' ('نسخة مكررة: ' + $extraPath + ' (هيتنقل لمجلد احتياطي)') ([long]$dup.Size) 'backup' $extraPath ('keep:' + $dup.Keep) $backupDir @() ''
+            & $addProposal 'يحتاج مراجعة' 'Review' ('نسخة مكررة مؤكدة بالبصمة (مقترح نقلها لاحتياطي): ' + $extraPath + ' - النسخة المقترح الاحتفاظ بها: ' + $dup.Keep) ([long]$dup.Size) 'backup' $extraPath ('keep:' + $dup.Keep) $backupDir @() ''
         }
     }
 
@@ -3063,6 +3081,134 @@ Start-Sleep -Seconds 3
     return $result
 }
 
+# ---------------------------------------------------------------------------
+# v3.4 additions: pure logic mirrored by the UI script (which stays
+# standalone, as before) and covered by tests/MizoOrganizer.V340.Tests.ps1
+# ---------------------------------------------------------------------------
+
+function Get-MizoDriveAlert {
+    <#
+    .SYNOPSIS
+        Gentle drive-full alert decision: alert at >=85% used OR under
+        10GB free. Pure threshold logic, no I/O, no action taken.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][double]$UsedBytes,
+          [Parameter(Mandatory = $true)][double]$FreeBytes)
+    $total = $UsedBytes + $FreeBytes
+    $pct = 0
+    $exactPct = 0
+    if ($total -gt 0) {
+        $exactPct = $UsedBytes * 100 / $total
+        $pct = [math]::Round($exactPct)
+    }
+    # Decide on the exact percentage: 84.6% displays as 85% but must not
+    # alert before the real 85% boundary.
+    $alert = ($total -gt 0) -and ($exactPct -ge 85 -or $FreeBytes -lt 10GB)
+    return [PSCustomObject]@{ Alert = [bool]$alert; PercentUsed = [int]$pct; FreeBytes = [long]$FreeBytes }
+}
+
+function Select-MizoDuplicateKeep {
+    <#
+    .SYNOPSIS
+        Which duplicate copy is suggested to keep: outside Downloads
+        first, then newest, then shortest path. Read-only suggestion;
+        nothing is moved or deleted by this function.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][array]$Copies,
+          [string]$DownloadsPath = '')
+    $downloadsPrefix = ''
+    if ($DownloadsPath) { $downloadsPrefix = $DownloadsPath.TrimEnd('\') + '\' }
+    $ranked = @($Copies | Sort-Object `
+        @{ Expression = { if ($downloadsPrefix -and $_.FullName.StartsWith($downloadsPrefix, [StringComparison]::OrdinalIgnoreCase)) { 1 } else { 0 } } }, `
+        @{ Expression = 'LastWriteTime'; Descending = $true }, `
+        @{ Expression = { $_.FullName.Length } })
+    return $ranked[0]
+}
+
+function Test-MizoRestorePointNeeded {
+    <#
+    .SYNOPSIS
+        Restore-point boundary before execution: system temp/cache or
+        recycle-bin emptying, or a wide batch of 10+ items. A few simple
+        moves/backups/broken-file recycles do not need one.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][array]$Actions)
+    if ($Actions.Count -ge 10) { return $true }
+    foreach ($a in $Actions) {
+        $type = $a
+        if ($null -ne $a.PSObject.Properties['Action']) { $type = $a.Action }
+        elseif ($null -ne $a.PSObject.Properties['Type']) { $type = $a.Type }
+        if ([string]$type -in @('temp', 'cache', 'recycle')) { return $true }
+    }
+    return $false
+}
+
+function Test-MizoBrokenFileHeader {
+    <#
+    .SYNOPSIS
+        Conservative header verdict for a known extension. Returns
+        'broken', 'ok' or 'unverified'. Unknown extensions and missing
+        bytes are never called broken; the caller handles zero-byte,
+        dead .lnk targets and locked/unreadable files as unverified.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Extension,
+          [byte[]]$HeaderBytes)
+    $signatures = @{
+        '.jpg' = @(0xFF, 0xD8, 0xFF); '.jpeg' = @(0xFF, 0xD8, 0xFF)
+        '.png' = @(0x89, 0x50, 0x4E, 0x47); '.gif' = @(0x47, 0x49, 0x46, 0x38)
+        '.bmp' = @(0x42, 0x4D); '.pdf' = @(0x25, 0x50, 0x44, 0x46)
+        '.zip' = @(0x50, 0x4B); '.exe' = @(0x4D, 0x5A)
+    }
+    $ext = $Extension.ToLowerInvariant()
+    if (-not $signatures.ContainsKey($ext)) { return 'ok' }
+    if ($null -eq $HeaderBytes) { return 'unverified' }
+    $expected = @($signatures[$ext])
+    if ($ext -eq '.pdf') {
+        # The PDF spec allows the %PDF header within the first 1024 bytes,
+        # so search the supplied bytes instead of demanding offset zero.
+        for ($i = 0; $i -le $HeaderBytes.Count - $expected.Count; $i++) {
+            $match = $true
+            for ($j = 0; $j -lt $expected.Count; $j++) {
+                if ($HeaderBytes[$i + $j] -ne $expected[$j]) { $match = $false; break }
+            }
+            if ($match) { return 'ok' }
+        }
+        return 'broken'
+    }
+    if ($HeaderBytes.Count -lt $expected.Count) { return 'broken' }
+    for ($i = 0; $i -lt $expected.Count; $i++) {
+        if ($HeaderBytes[$i] -ne $expected[$i]) { return 'broken' }
+    }
+    return 'ok'
+}
+
+function Get-MizoDeviceCardLines {
+    <#
+    .SYNOPSIS
+        Summary lines for the local PNG device card. No serial numbers,
+        MAC/UUID, user name or other sensitive identifiers, ever.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$Info)
+    $lines = New-Object System.Collections.ArrayList
+    $add = { param([string]$Label, $Value) if (-not [string]::IsNullOrWhiteSpace([string]$Value)) { [void]$lines.Add($Label + ': ' + [string]$Value) } }
+    & $add 'الجهاز' (([string]$Info.System.Manufacturer + ' ' + [string]$Info.System.Model).Trim())
+    & $add 'المعالج' $Info.Cpu.Name
+    if ($Info.Cpu.Cores) { & $add 'الأنوية' $Info.Cpu.Cores }
+    if ($Info.Memory.TotalGB) { & $add 'الرام' ([string]$Info.Memory.TotalGB + ' جيجا') }
+    foreach ($g in @($Info.Gpu)) { & $add 'كارت الشاشة' $g.Name }
+    foreach ($d in @($Info.Disks)) { & $add 'التخزين' (([string]$d.Model + ' - ' + [string]$d.SizeGB + ' جيجا').Trim()) }
+    foreach ($v in @($Info.Volumes)) { & $add ('قرص ' + [string]$v.Drive) ('فاضي ' + [string]$v.FreeGB + ' من ' + [string]$v.SizeGB + ' جيجا') }
+    & $add 'ويندوز' (([string]$Info.Windows.Caption + ' ' + [string]$Info.Windows.Version).Trim())
+    foreach ($d in @($Info.Display)) { & $add 'الشاشة' $d.Resolution }
+    if ($Info.Battery.Present -and $Info.Battery.HealthPercent) { & $add 'صحة البطارية' ([string]$Info.Battery.HealthPercent + '%') }
+    return @($lines)
+}
+
 Export-ModuleMember -Function @(
     'Get-MizoPaths',
     'Write-MizoLog',
@@ -3088,5 +3234,10 @@ Export-ModuleMember -Function @(
     'Invoke-MizoUndo',
     'Test-MizoUpdate',
     'New-MizoUpdateAction',
-    'Invoke-MizoUpdateInstall'
+    'Invoke-MizoUpdateInstall',
+    'Get-MizoDriveAlert',
+    'Select-MizoDuplicateKeep',
+    'Test-MizoRestorePointNeeded',
+    'Test-MizoBrokenFileHeader',
+    'Get-MizoDeviceCardLines'
 )
