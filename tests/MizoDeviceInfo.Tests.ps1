@@ -10,6 +10,9 @@
 
 BeforeAll {
     $modulePath = Join-Path $PSScriptRoot '..\app\plugins\device-info\MizoDeviceInfo.psm1'
+    # PluginHost tests load a fake copy of this module; InModuleScope
+    # refuses when two modules share the name, so drop any other copy.
+    Get-Module MizoDeviceInfo | Remove-Module -Force -ErrorAction SilentlyContinue
     Import-Module $modulePath -Force
 
     function New-FakeCimData {

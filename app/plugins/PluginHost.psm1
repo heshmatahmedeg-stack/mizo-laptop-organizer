@@ -251,6 +251,16 @@ function Test-MizoPluginPathInside {
     return ($depth -gt 0)
 }
 
+function Join-MizoPluginPathString {
+    # Pure string path join (Join-Path returns $null for a drive letter
+    # that is not an existing PSDrive, e.g. a SUBST alias).
+    param([AllowEmptyString()][string]$Parent, [AllowEmptyString()][string]$Child)
+    if ([string]::IsNullOrEmpty($Parent)) { return $Child }
+    if ([string]::IsNullOrEmpty($Child)) { return $Parent }
+    if ($Parent.EndsWith('\') -or $Parent.EndsWith('/')) { return $Parent + $Child }
+    return $Parent + '\' + $Child
+}
+
 function Resolve-MizoPluginPhysicalPath {
     # Resolves every junction/symlink/mount-point ancestor (and the final
     # component itself) to its real target, like Core's
@@ -266,23 +276,34 @@ function Resolve-MizoPluginPhysicalPath {
         $built = $root
         $restarted = $false
         for ($i = 0; $i -lt $parts.Count; $i++) {
-            $built = Join-Path $built $parts[$i]
+            $built = Join-MizoPluginPathString $built $parts[$i]
             $item = Get-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
             if ($null -eq $item) { break }
             if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -eq 0) { continue }
             $target = $null
             try { $target = @($item.Target) | Select-Object -First 1 } catch { }
-            if ([string]::IsNullOrWhiteSpace([string]$target)) { return $null }
+            if ([string]::IsNullOrWhiteSpace([string]$target)) {
+                # OneDrive cloud placeholders: reparse attribute, no link
+                # target, no LinkType - the file itself, not a redirect.
+                # A real junction/symlink with unreadable target is refused.
+                $linkType = $null
+                try { $linkType = $item.LinkType } catch { }
+                if ([string]::IsNullOrWhiteSpace([string]$linkType)) { continue }
+                return $null
+            }
             $target = ([string]$target).Replace('/', '\')
             if ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
             if ($target -match '^[A-Za-z]:[^\\]') { return $null }
             if (-not [IO.Path]::IsPathRooted($target)) {
-                $target = Join-Path (Split-Path $built -Parent) $target
+                $target = Join-MizoPluginPathString (Split-Path $built -Parent) $target
             }
+            try {
+                if ([IO.Path]::GetFullPath($target).TrimEnd('\') -ieq $built.TrimEnd('\')) { continue }
+            } catch { }
             $remaining = @()
             if ($i + 1 -lt $parts.Count) { $remaining = $parts[($i + 1)..($parts.Count - 1)] }
             $current = $target
-            foreach ($r in $remaining) { $current = Join-Path $current $r }
+            foreach ($r in $remaining) { $current = Join-MizoPluginPathString $current $r }
             try { $current = [IO.Path]::GetFullPath($current) } catch { return $null }
             $restarted = $true
             break
@@ -314,7 +335,7 @@ function Test-MizoPluginPhysicalInside {
     $rootPhysical = Resolve-MizoPluginPhysicalPath -FullPath $rootFull
     if ($null -eq $rootPhysical) { return $false }
     try {
-        $candidate = [IO.Path]::GetFullPath((Join-Path $rootFull $RelativePath))
+        $candidate = [IO.Path]::GetFullPath((Join-MizoPluginPathString $rootFull $RelativePath))
     } catch { return $false }
     $physical = Resolve-MizoPluginPhysicalPath -FullPath $candidate
     if ($null -eq $physical) { return $false }
@@ -467,7 +488,25 @@ function Test-MizoPluginManifest {
         $dirItem = Get-Item -LiteralPath $PluginDir -Force -ErrorAction SilentlyContinue
         if ($null -ne $dirItem -and
             (([int]$dirItem.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            $problems += 'مجلد الإضافة نفسه رابط (junction/symlink) بيخرج بره مكانه، وده مرفوض.'
+            # OneDrive cloud-placeholder folders carry the reparse
+            # attribute with no LinkType/target and are the folder
+            # itself; a real junction/symlink (LinkType present, or a
+            # target other than itself) is still refused.
+            $dirLinkType = $null; $dirTarget = $null
+            try { $dirLinkType = $dirItem.LinkType } catch { }
+            try { $dirTarget = @($dirItem.Target) | Select-Object -First 1 } catch { }
+            $isPlaceholder = [string]::IsNullOrWhiteSpace([string]$dirLinkType) -and
+                [string]::IsNullOrWhiteSpace([string]$dirTarget)
+            $isSelfTarget = $false
+            if (-not [string]::IsNullOrWhiteSpace([string]$dirTarget)) {
+                try {
+                    $isSelfTarget = ([IO.Path]::GetFullPath(([string]$dirTarget).Replace('/', '\')).TrimEnd('\') -ieq
+                        [IO.Path]::GetFullPath($PluginDir).TrimEnd('\'))
+                } catch { }
+            }
+            if (-not $isPlaceholder -and -not $isSelfTarget) {
+                $problems += 'مجلد الإضافة نفسه رابط (junction/symlink) بيخرج بره مكانه، وده مرفوض.'
+            }
         }
         foreach ($pathField in @('entryModule', 'icon')) {
             $rel = [string](Get-MizoPluginProp $Manifest $pathField '')
@@ -501,9 +540,9 @@ function Get-MizoPluginRegistry {
             # Registry keys become folder/log/property names: a tampered
             # key like '../evil' is dropped on load, never honoured and
             # never written back.
-            foreach ($key in @($loaded.plugins.PSObject.Properties.Name)) {
-                if (-not (Test-MizoPluginId -Id ([string]$key))) {
-                    $loaded.plugins.PSObject.Properties.Remove([string]$key)
+            foreach ($prop in @($loaded.plugins.PSObject.Properties)) {
+                if (-not (Test-MizoPluginId -Id ([string]$prop.Name))) {
+                    $loaded.plugins.PSObject.Properties.Remove([string]$prop.Name)
                 }
             }
             return $loaded
@@ -515,9 +554,9 @@ function Get-MizoPluginRegistry {
 function Save-MizoPluginRegistry {
     param($Registry, [string]$RegistryPath)
     if ([string]::IsNullOrWhiteSpace($RegistryPath)) { return }
-    foreach ($key in @($Registry.plugins.PSObject.Properties.Name)) {
-        if (-not (Test-MizoPluginId -Id ([string]$key))) {
-            throw ('مفتاح سجل غير صالح ومش هيتكتب: ' + $key)
+    foreach ($prop in @($Registry.plugins.PSObject.Properties)) {
+        if (-not (Test-MizoPluginId -Id ([string]$prop.Name))) {
+            throw ('مفتاح سجل غير صالح ومش هيتكتب: ' + $prop.Name)
         }
     }
     $dir = Split-Path $RegistryPath -Parent
@@ -945,7 +984,7 @@ function Set-MizoPluginEnabled {
         # Deliberately untyped: a [bool] parameter would convert the
         # string 'false' to $true and 2/'yes' to $true at binding time.
         # The value is strictly normalised below instead.
-        [Parameter(Mandatory = $true)]$Enabled,
+        [Parameter(Mandatory = $true)][AllowNull()]$Enabled,
         [string]$RegistryPath, [string]$LogRoot
     )
     if (-not (Test-MizoPluginId -Id $PluginId)) {
@@ -1702,7 +1741,7 @@ function Install-MizoPluginUpdate {
         $registry = Get-MizoPluginRegistry -RegistryPath $RegistryPath
         $state = $null
         if ($registry.plugins.PSObject.Properties[$result.PluginId]) {
-            $state = $registry.plugins.$result.PluginId
+            $state = $registry.plugins.PSObject.Properties[$result.PluginId].Value
         }
         $grantedBefore = @()
         $wasEnabled = $false

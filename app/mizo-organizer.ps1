@@ -134,7 +134,7 @@ function Load-Settings {
     if (Test-Path -LiteralPath $script:SettingsFile) {
         try {
             $loaded = Get-Content -LiteralPath $script:SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($prop in $defaults.PSObject.Properties.Name) {
+            foreach ($prop in @($defaults.PSObject.Properties | ForEach-Object { $_.Name })) {
                 if ($null -eq $loaded.PSObject.Properties[$prop]) {
                     $loaded | Add-Member -NotePropertyName $prop -NotePropertyValue $defaults.$prop
                 }

@@ -27,7 +27,12 @@ BeforeAll {
         if ($dir -and -not (Test-Path -LiteralPath $dir)) {
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
-        [IO.File]::WriteAllBytes($Path, (New-Object byte[] $Bytes | ForEach-Object { $Fill }))
+        # NOTE: (New-Object byte[] $Bytes | ForEach-Object { $Fill })
+        # writes ONE byte in Windows PowerShell - allocate and fill a
+        # real byte array so the file really has $Bytes bytes.
+        $data = New-Object byte[] $Bytes
+        for ($i = 0; $i -lt $Bytes; $i++) { $data[$i] = $Fill }
+        [IO.File]::WriteAllBytes($Path, $data)
         return $Path
     }
 }

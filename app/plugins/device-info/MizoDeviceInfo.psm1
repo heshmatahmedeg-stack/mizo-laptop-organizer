@@ -671,7 +671,7 @@ function Get-MizoDeviceAnalysis {
     } elseif ($problemCount -gt 0) {
         $names = (@($Info.Drivers.ProblemDevices) | ForEach-Object { $_.Name }) -join '، '
         $weaknesses = & $add $weaknesses 'في أجهزة تعريفاتها فيها مشكلات أو ناقصة' `
-            ($problemCount + ' جهاز: ' + $names)
+            ([string]$problemCount + ' جهاز: ' + $names)
         $recommendations = & $add $recommendations 'ثبّت/حدّث تعريفات الأجهزة دي من موقع الشركة المصنعة' $names
     } else {
         $strengths = & $add $strengths 'مفيش أجهزة مبلغ عنها بمشكلات تعريف' 'فحص أجهزة PnP: صفر مشكلات'

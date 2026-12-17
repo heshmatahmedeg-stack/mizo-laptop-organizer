@@ -131,6 +131,19 @@ namespace MizoNative {
     } catch { return $false }
 }
 
+
+function Join-MizoPathString {
+    # Pure string path join. Join-Path fails (returns $null) for a drive
+    # letter that does not exist as a PSDrive - exactly the SUBST-alias
+    # letters (X:, Y:) this module must judge BEFORE resolving them - so
+    # canonicalisation must never use Join-Path.
+    param([AllowEmptyString()][string]$Parent, [AllowEmptyString()][string]$Child)
+    if ([string]::IsNullOrEmpty($Parent)) { return $Child }
+    if ([string]::IsNullOrEmpty($Child)) { return $Parent }
+    if ($Parent.EndsWith('\') -or $Parent.EndsWith('/')) { return $Parent + $Child }
+    return $Parent + '\' + $Child
+}
+
 function Get-MizoLongPath {
     param([string]$Path)
     if (-not (Initialize-MizoNative)) { return $Path }
@@ -155,23 +168,37 @@ function Resolve-MizoReparsePath {
         $built = $root
         $restarted = $false
         for ($i = 0; $i -lt $parts.Count; $i++) {
-            $built = Join-Path $built $parts[$i]
+            $built = Join-MizoPathString $built $parts[$i]
             $item = Get-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
             if ($null -eq $item) { break }
             if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -eq 0) { continue }
             $target = $null
             try { $target = @($item.Target) | Select-Object -First 1 } catch { }
-            if ([string]::IsNullOrWhiteSpace([string]$target)) { return $null }
+            if ([string]::IsNullOrWhiteSpace([string]$target)) {
+                # OneDrive cloud placeholders carry the reparse attribute
+                # with no link target and no LinkType: they are the file
+                # itself, not a redirection. A real junction/symlink with
+                # an unreadable target stays fail-closed ($null).
+                $linkType = $null
+                try { $linkType = $item.LinkType } catch { }
+                if ([string]::IsNullOrWhiteSpace([string]$linkType)) { continue }
+                return $null
+            }
             $target = ([string]$target).Replace('/', '\')
             if ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
             if ($target -match '^[A-Za-z]:[^\\]') { return $null }
             if (-not [IO.Path]::IsPathRooted($target)) {
-                $target = Join-Path (Split-Path $built -Parent) $target
+                $target = Join-MizoPathString (Split-Path $built -Parent) $target
             }
+            # A reparse point whose target is itself (OneDrive Desktop
+            # redirection) is not a hop: continue instead of looping.
+            try {
+                if ([IO.Path]::GetFullPath($target).TrimEnd('\') -ieq $built.TrimEnd('\')) { continue }
+            } catch { }
             $remaining = @()
             if ($i + 1 -lt $parts.Count) { $remaining = $parts[($i + 1)..($parts.Count - 1)] }
             $current = $target
-            foreach ($r in $remaining) { $current = Join-Path $current $r }
+            foreach ($r in $remaining) { $current = Join-MizoPathString $current $r }
             try { $current = [IO.Path]::GetFullPath($current) } catch { return $null }
             $restarted = $true
             break
@@ -215,7 +242,7 @@ function ConvertTo-MizoCanonicalPath {
     if ($p -match '^[A-Za-z]:\\') { $afterDrive = $p.Substring(2) }
     if ($afterDrive.Contains(':')) { return $null }
     if (-not [IO.Path]::IsPathRooted($p)) {
-        $p = Join-Path (Get-Location).Path $p
+        $p = Join-MizoPathString (Get-Location).Path $p
     }
     try { $full = [IO.Path]::GetFullPath($p) } catch { return $null }
     $root = [IO.Path]::GetPathRoot($full)
@@ -228,7 +255,7 @@ function ConvertTo-MizoCanonicalPath {
         $clean += $c
     }
     $full = $root
-    foreach ($c in $clean) { $full = Join-Path $full $c }
+    foreach ($c in $clean) { $full = Join-MizoPathString $full $c }
     # Expand 8.3 short names on the longest existing ancestor, then map
     # well-known short aliases for any remaining (non-existing) tail.
     $ancestor = $full
@@ -241,20 +268,22 @@ function ConvertTo-MizoCanonicalPath {
     }
     if ($ancestor -and (Test-Path -LiteralPath $ancestor)) {
         $full = Get-MizoLongPath -Path $ancestor
-        foreach ($t in $tail) { $full = Join-Path $full $t }
+        foreach ($t in $tail) { $full = Join-MizoPathString $full $t }
     }
     $alias = @{
         'progra~1' = 'Program Files'; 'progra~2' = 'Program Files (x86)'
         'docume~1' = 'Documents and Settings'; 'system~1' = 'System Volume Information'
     }
+    if ([string]::IsNullOrEmpty($full)) { return $null }
     $root = [IO.Path]::GetPathRoot($full)
+    if ([string]::IsNullOrEmpty($root)) { return $null }
     $parts = @($full.Substring($root.Length).Split('\') | Where-Object { $_ -ne '' })
     $mapped = $root
     foreach ($part in $parts) {
         $key = $part.ToLowerInvariant()
         if ($alias.ContainsKey($key)) { $part = $alias[$key] }
         elseif ($key -match '^progra~\d$') { $part = 'Program Files' }
-        $mapped = Join-Path $mapped $part
+        $mapped = Join-MizoPathString $mapped $part
     }
     $full = $mapped
     # A SUBST drive letter is an alias, not a place: resolve it to its real
@@ -300,7 +329,7 @@ function Test-MizoPathHasReparse {
     $root = [IO.Path]::GetPathRoot($full)
     $built = $root
     foreach ($part in @($full.Substring($root.Length).Split('\') | Where-Object { $_ -ne '' })) {
-        $built = Join-Path $built $part
+        $built = Join-MizoPathString $built $part
         $item = Get-Item -LiteralPath $built -Force -ErrorAction SilentlyContinue
         if ($null -eq $item) { return $false }
         if (([int]$item.Attributes -band [int][IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
@@ -376,7 +405,7 @@ function Resolve-MizoSubstPath {
         $remainder = $current.Substring(3)
         $joined = $target
         if (-not [string]::IsNullOrEmpty($remainder)) {
-            $joined = Join-Path $target $remainder
+            $joined = Join-MizoPathString $target $remainder
         }
         try { $current = [IO.Path]::GetFullPath($joined) } catch { return $null }
     }
@@ -949,8 +978,8 @@ function Get-MizoFolderSize {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return [long]0 }
     $sum = [long]0
-    Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
-        $sum += $_.Length
+    foreach ($file in @(Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        $sum += [long]$file.Length
     }
     return $sum
 }
@@ -1071,7 +1100,7 @@ function Get-MizoSettings {
     if (Test-Path -LiteralPath $SettingsFile) {
         try {
             $loaded = Get-Content -LiteralPath $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($prop in $defaults.PSObject.Properties.Name) {
+            foreach ($prop in @($defaults.PSObject.Properties | ForEach-Object { $_.Name })) {
                 if ($null -eq $loaded.PSObject.Properties[$prop]) {
                     $loaded | Add-Member -NotePropertyName $prop -NotePropertyValue $defaults.$prop
                 }
@@ -1894,12 +1923,12 @@ function Invoke-MizoScan {
     }
 
     # Move large files to D
-    $dExists = ($drives | Where-Object { $_.Letter -eq 'D' -and $_.Exists }).Count -gt 0
+    $dExists = @($drives | Where-Object { $_.Letter -eq 'D' -and $_.Exists }).Count -gt 0
     if ($dExists -or $moveRootGiven) {
         $allFiles | Where-Object { $_.Length -gt 500MB -and ($moveRootGiven -or $_.FullName -like 'C:\*') } |
             Sort-Object Length -Descending | Select-Object -First 20 | ForEach-Object {
                 $folderName = Split-Path (Split-Path $_.FullName -Parent) -Leaf
-                & $addProposal 'قابل للنقل لـ D' 'Move' $_.Name ([long]$_.Length) 'moveD' $_.FullName $folderName (Join-Path $MoveTargetRoot $folderName) @() ''
+                & $addProposal 'قابل للنقل لـ D' 'Move' $_.Name ([long]$_.Length) 'moveD' $_.FullName $folderName (Join-MizoPathString $MoveTargetRoot $folderName) @() ''
             }
     } else {
         [void]$lines.Add('')
