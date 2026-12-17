@@ -1,0 +1,26 @@
+<Window x:Class="HeshmatAI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HESHmat AI — لوحة التحكم الشاملة" Width="1280" Height="800"
+        FlowDirection="RightToLeft" Background="#121417" Foreground="#F2F4F7"
+        FontFamily="Segoe UI" FontSize="15" WindowStartupLocation="CenterScreen">
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="240"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+    <Border Grid.Column="0" Background="#171A1F" BorderBrush="#2A2E35" BorderThickness="0,0,1,0">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top" Margin="16">
+          <TextBlock Text="HESHmat AI" FontSize="26" FontWeight="Bold" Foreground="#06B6D4"/>
+          <TextBlock Text="برنامج ويندوز حقيقي — إصدار 1.0.1" Foreground="#9AA3AF" TextWrapping="Wrap"/>
+          <TextBlock Text="نواة واحدة وإضافات منفصلة جواها" Foreground="#9AA3AF" TextWrapping="Wrap"/>
+        </StackPanel>
+        <StackPanel x:Name="Nav" Margin="8"/>
+      </DockPanel>
+    </Border>
+    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="Content" Margin="24"/>
+    </ScrollViewer>
+  </Grid>
+</Window>
