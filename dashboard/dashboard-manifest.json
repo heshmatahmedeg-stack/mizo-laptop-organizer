@@ -1,0 +1,81 @@
+{
+ "version": "0.1.3",
+ "notes": "مدير الملفات جوه اللوحة بدل المنظم الخارجي، إصلاح Failed to fetch، وتحديث ذاتي بضغطة واحدة مع نسخة احتياطية وتراجع تلقائي.",
+ "files": [
+  {
+   "path": "INSTALL.cmd",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/INSTALL.cmd",
+   "sha256": "909f895ac21f83ed8561e65e1c850508d4ac2ddd426ca20376e38d9728c7a372"
+  },
+  {
+   "path": "RUN-DASHBOARD.cmd",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/RUN-DASHBOARD.cmd",
+   "sha256": "c9aec922f315c2c8b2107544df94836c1b87b99de8f3c83f2a7e0117336a4358"
+  },
+  {
+   "path": "index.html",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/index.html",
+   "sha256": "9a1827c314e5f40ff929055efa6d7a8416268232f75014aeaa50726de09cadb5"
+  },
+  {
+   "path": "install.ps1",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/install.ps1",
+   "sha256": "405ac0a2fc2c2b390904c51bdacedbc6b3f1583f858da81f5ba3f2e10fbcf14e"
+  },
+  {
+   "path": "modules/01-home.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/01-home.json",
+   "sha256": "c6e50dcaa1d501aa75f1a510f1a8edc9feab843ccb4e2e66915f644b4d9b4251"
+  },
+  {
+   "path": "modules/02-files.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/02-files.json",
+   "sha256": "244b2ee96b7cafa7e6214a3644f039263465a656c4a084d43b6f113f3e6a596c"
+  },
+  {
+   "path": "modules/04-specs.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/04-specs.json",
+   "sha256": "b528a5e741535f1c614313596477149ec12b84d62ba90ae9cc80a7e603e71490"
+  },
+  {
+   "path": "modules/05-tools.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/05-tools.json",
+   "sha256": "d358dd22bf9719878c94ef744fa7f9a8d7af87131fa11ce51abae4ca775aa8a1"
+  },
+  {
+   "path": "modules/06-council.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/06-council.json",
+   "sha256": "e8b7fd86d9200a9385d5e5a9fe12142a52b8fea94df93f36b3d8b861f4933402"
+  },
+  {
+   "path": "modules/07-protection.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/07-protection.json",
+   "sha256": "f7f9613c6f4d232ad01e293acb281b2d7b2a82dff158251a389c941782ecca8f"
+  },
+  {
+   "path": "modules/08-settings.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/08-settings.json",
+   "sha256": "20bd180d768606d498c9ee0d9644d3aff1e9c2e93e39660851980eccb367e7bc"
+  },
+  {
+   "path": "modules/09-device.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/09-device.json",
+   "sha256": "bd655b6a84b58582bafeb0d167b7e844cb382a869cefd1b6201d67dddc64d166"
+  },
+  {
+   "path": "modules/10-updates.json",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/10-updates.json",
+   "sha256": "0691fc95a06d2b0d8b188f1f65714317392e4fec81fb6201d1048b82b3b36eca"
+  },
+  {
+   "path": "server.ps1",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/server.ps1",
+   "sha256": "e69cc0582c9af6b141791953c663f2c28899966417ec4875185b2ae6ba51e487"
+  },
+  {
+   "path": "updater.ps1",
+   "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/updater.ps1",
+   "sha256": "af32b10bf21203e69d8693a5e84159ceb087273b03b5edab116f97be49f6e9b7"
+  }
+ ]
+}

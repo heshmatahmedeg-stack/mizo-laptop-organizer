@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HESHmat AI — لوحة التحكم الشاملة</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2220%22 fill=%22%23121417%22/><text x=%2250%22 y=%2272%22 font-size=%2264%22 font-weight=%22bold%22 text-anchor=%22middle%22 fill=%22%2306B6D4%22>H</text></svg>">
+<style>
+:root{--bg:#121417;--card:#1C1F24;--border:#2A2E35;--text:#E8EAED;--muted:#9AA0A6;--blue:#3B82F6;--cyan:#06B6D4;--green:#10B981;--orange:#F59E0B;--red:#EF4444}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:"Cairo","IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif}
+.layout{display:flex;min-height:100vh}
+aside{width:220px;flex:0 0 220px;background:#171A1F;border-left:1px solid var(--border);padding:16px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+.logo{font-size:20px;font-weight:800}.logo span{color:var(--cyan)}
+.ver{color:var(--muted);font-size:12px;margin:4px 0 16px}
+nav button{display:block;width:100%;text-align:right;background:none;border:0;color:var(--text);padding:11px 12px;border-radius:8px;font-size:15px;cursor:pointer;font-family:inherit}
+nav button:hover{background:#22262E}nav button.active{background:var(--blue);color:#fff}
+main{flex:1;padding:20px;max-width:1100px;margin:auto;width:100%}
+.banner{background:#2A2110;border:1px solid var(--orange);color:#FCD9A0;border-radius:12px;padding:10px 14px;margin-bottom:16px;font-size:14px}
+h1{font-size:24px;margin:0 0 14px}h2{font-size:18px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.big{font-size:28px;font-weight:800}.muted{color:var(--muted);font-size:13px}
+.bar{height:10px;background:#2A2E35;border-radius:6px;overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;background:var(--green)}.bar i.warn{background:var(--orange)}.bar i.bad{background:var(--red)}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--border);color:var(--muted);margin-inline-start:6px}
+.tag.real{color:var(--green);border-color:var(--green)}.tag.demo{color:var(--orange);border-color:var(--orange)}
+.btn{background:var(--blue);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-size:15px;cursor:pointer;font-family:inherit;display:inline-block;text-decoration:none}
+.btn.ghost{background:#22262E;color:var(--text);border:1px solid var(--border)}
+.btn.danger{background:#3A1D1D;color:#FCA5A5;border:1px solid var(--red)}
+.btn:active{transform:scale(.98)}.btn:disabled{opacity:.5}
+section{display:none}section.active{display:block}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid var(--border);text-align:right}
+tr.dir{cursor:pointer}tr.dir:hover{background:#22262E}
+input[type=search],input[type=text],select{width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);background:#171A1F;color:var(--text);font-family:inherit;font-size:15px}
+.roots{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.msg{background:#171A1F;border:1px solid var(--border);border-radius:12px;padding:10px 14px;margin:8px 0}
+.msg.me{border-color:var(--blue);background:#16233A}
+.switch{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--border)}
+.scrollbox{max-height:420px;overflow:auto}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.chip{background:#22262E;color:var(--text);border:1px solid var(--border);border-radius:99px;padding:8px 14px;cursor:pointer;font-family:inherit;font-size:14px}
+.chip.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+.chatlog{min-height:220px;max-height:480px;overflow:auto;margin:10px 0}
+body.simple .muted{display:none}
+@media(max-width:700px){aside{width:64px;flex-basis:64px}aside .lbl,aside .ver{display:none}nav button{text-align:center;font-size:18px}}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside>
+  <div class="logo">HESHmat <span>AI</span></div>
+  <div class="ver">لوحة التحكم الشاملة — إصدار 0.1.3<br>نواة واحدة وإضافات منفصلة جواها</div>
+  <nav id="nav"></nav>
+</aside>
+<main>
+  <div class="banner">منظم اللاب بقى جوه اللوحة واسمه مدير الملفات: نقل ونسخ ولصق وإعادة تسمية ومسح وتنظيم بضغطة واحدة وفحص وتفريغ مساحة. كل عملية بتتعرض عليك كخطة الأول ومش بتتنفذ إلا بموافقتك الصريحة، والمسح من مدير الملفات لسلة المحذوفات بس (إفراغ السلة نفسه نهائي وبيطلب تأكيد صريح)، ومفيش لمس لملفات النظام. اللي مكتوب عليه «تجريبي» لسه محاكاة.</div>
+  <div id="sections"></div>
+</main>
+</div>
+<script>
+const SERVER_DOWN='السيرفر المحلي بتاع اللوحة وقف أو النافذة السودا اتقفلت. دوس دبل كليك على أيقونة HESHmat AI على سطح المكتب عشان تشغّله تاني، وبعدين دوس «إعادة المحاولة».';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const api=async(p,opts={})=>{
+ const attempts=opts.noRetry?1:6;
+ let lastError=null;
+ for(let i=0;i<attempts;i++){
+  try{
+   const r=await fetch(p,{headers:{'X-HESHmat-Dashboard':'1'}});
+   if(!r.ok)throw new Error('خطأ من السيرفر المحلي: '+r.status);
+   return await r.json();
+  }catch(e){
+   lastError=e;
+   const networkFailure=(e instanceof TypeError);
+   if(!networkFailure||i===attempts-1)break;
+   await sleep(600*(i+1));
+  }
+ }
+ if(lastError instanceof TypeError)throw new Error(SERVER_DOWN);
+ throw lastError;};
+const apiPost=async(p,data)=>{
+ const r=await fetch(p,{method:'POST',headers:{'X-HESHmat-Dashboard':'1','Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(!r.ok)throw new Error('خطأ من السيرفر المحلي: '+r.status+' — العملية ما اتنفذتش');
+ return r.json();};
+const enc=s=>encodeURIComponent(s).replace(/\+/g,'%2B');
+const esc=s=>String(s??'—').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const SECTIONS=[
+ ['home','🏠','الرئيسية'],['files','🗂️','مدير الملفات'],
+ ['device','🖥️','جهازي بالكامل'],['specs','💻','مواصفات جهازي'],['tools','🧩','مكتبة الأدوات والإضافات'],
+ ['council','🤖','مجلس MISO'],['protection','🛡️','الحماية والنسخ الاحتياطي'],
+ ['updates','🔄','التحديثات'],['settings','⚙️','الإعدادات']];
+const nav=document.getElementById('nav'),wrap=document.getElementById('sections');
+SECTIONS.forEach(([id,icon,label])=>{
+  const b=document.createElement('button');b.innerHTML=icon+' <span class="lbl">'+label+'</span>';
+  b.onclick=()=>show(id);b.id='nav-'+id;nav.appendChild(b);
+  const s=document.createElement('section');s.id='sec-'+id;
+  s.innerHTML='<h1>'+icon+' '+label+'</h1><div id="body-'+id+'"><p class="muted">جاري التحميل…</p></div>';
+  wrap.appendChild(s);
+});
+function show(id){SECTIONS.forEach(([x])=>{document.getElementById('sec-'+x).classList.toggle('active',x===id);
+  document.getElementById('nav-'+x).classList.toggle('active',x===id);});if(loaders[id])Promise.resolve(loaders[id]()).catch(e=>{document.getElementById('body-'+id).innerHTML='<div class="card"><h2>⚠️ حصلت مشكلة</h2><p>'+esc(e.message)+'</p><p class="muted">لو المشكلة فضلت موجودة: اقفل النافذة السودا لو مفتوحة، وبعدين دوس دبل كليك على أيقونة HESHmat AI على سطح المكتب، وسيب النافذة السودا الجديدة مفتوحة وانت شغال.</p><button class="btn" onclick="show(\''+id+'\')">🔁 إعادة المحاولة</button></div>';});}
+const tag=(t,cls)=>'<span class="tag '+cls+'">'+t+'</span>';
+async function gatedAction(url,question,after){if(!confirm(question))return;
+ try{const d=await api(url+'?confirm=1',{noRetry:true});
+  alert(d.ok?'✅ تم التنفيذ يا أبو أحمد':'⚠️ ما تمش التنفيذ. غالباً السبب صلاحيات مدير أو إعداد في ويندوز. تفاصيل ويندوز: '+(d.error||'سبب غير معروف'));
+  if(d.ok&&after)after();}catch(e){alert('⚠️ '+e.message);}}
+const loaders={
+ async home(){const d=await api('/api/system');const el=document.getElementById('body-home');
+  el.innerHTML='<div class="grid">'+d.drives.map(x=>'<div class="card"><h2>💽 قرص '+esc(x.name)+tag('حقيقي','real')+'</h2><div class="big">'+x.usedPct+'٪ ممتلئ</div><div class="bar"><i class="'+(x.usedPct>=90?'bad':x.usedPct>=75?'warn':'')+'" style="width:'+x.usedPct+'%"></i></div><div class="muted">الفاضي '+x.freeGB+' جيجا من أصل '+x.totalGB+' جيجا</div></div>').join('')
+  +'<div class="card"><h2>🧠 الرام'+tag('حقيقي','real')+'</h2><div class="big">'+d.ramGB+' جيجا</div><div class="muted">الفاضي دلوقتي '+d.freeRamGB+' جيجا</div></div>'
+  +'<div class="card"><h2>🗂️ مدير الملفات'+tag('حقيقي','real')+'</h2><div class="big">المنظم جوه اللوحة</div><button class="btn" onclick="show(\'files\')">🗂️ افتح مدير الملفات</button></div></div>'
+  +'<p class="muted">🕐 آخر تحديث: '+esc(d.time)+' — دوس على أي قسم من الشريط الجانبي.</p>';},
+ async files(){await loadFiles('');},
+ async device(){const d=await api('/api/device');
+  const driveIcon=t=>t==='Removable'?'🔌':t==='Network'?'🌐':'💽';
+  document.getElementById('body-device').innerHTML='<div class="grid">'
+  +'<div class="card"><h2>💽 الأقراص'+tag('حقيقي — قراءة فقط','real')+'</h2>'
+  +d.drives.map(x=>'<p>'+driveIcon(x.type)+' <b dir="ltr">'+esc(x.name)+'</b> — '+x.usedPct+'٪ ممتلئ، الفاضي '+x.freeGB+' من '+x.totalGB+' جيجا</p><div class="bar"><i class="'+(x.usedPct>=90?'bad':x.usedPct>=75?'warn':'')+'" style="width:'+x.usedPct+'%"></i></div>').join('')+'</div>'
+  +'<div class="card"><h2>🧠 المعالج والرام'+tag('حقيقي — قراءة فقط','real')+'</h2><table>'
+  +'<tr><th>⚙️ المعالج</th><td>'+esc(d.cpu)+'</td></tr>'
+  +'<tr><th>🔢 الأنوية</th><td>'+d.cores+' نواة / '+d.threads+' خيط</td></tr>'
+  +'<tr><th>📈 حمل المعالج دلوقتي</th><td>'+(d.cpuLoadPct==null?'مش متاح':d.cpuLoadPct+'٪')+'</td></tr>'
+  +'<tr><th>🧠 الرام</th><td>'+d.ramGB+' جيجا، الفاضي '+d.freeRamGB+' جيجا</td></tr>'
+  +'<tr><th>🎮 كارت الشاشة</th><td>'+esc(d.gpu)+'</td></tr>'
+  +'<tr><th>🔋 البطارية</th><td>'+(d.batteryPct==null?'مش متاحة':d.batteryPct+'٪')+'</td></tr>'
+  +'<tr><th>⏱️ شغال من</th><td>'+(d.uptimeHours==null?'مش متاح':d.uptimeHours+' ساعة')+'</td></tr>'
+  +'<tr><th>🪟 النظام</th><td>'+esc(d.os)+'</td></tr></table>'
+  +'<p><button class="btn ghost" onclick="loaders.device()">🔁 حدّث القراءة</button></p></div></div>'
+  +'<div class="card" style="margin-top:14px"><h2>📦 البرامج المثبتة ('+d.programs.length+')'+tag('حقيقي — قراءة فقط','real')+'</h2>'
+  +'<input type="search" placeholder="🔍 ابحث في البرامج المثبتة…" oninput="filterRows(this.value,\'prog-row\')">'
+  +'<div class="scrollbox"><table><tr><th>البرنامج</th><th>الإصدار</th><th>الشركة</th></tr>'
+  +d.programs.map(p=>'<tr class="prog-row" data-name="'+esc(p.name)+'"><td>📦 '+esc(p.name)+'</td><td>'+esc(p.version)+'</td><td>'+esc(p.publisher)+'</td></tr>').join('')
+  +'</table></div><p class="muted">إلغاء تثبيت أي برنامج بيتم من إعدادات ويندوز بموافقتك هناك: <a href="ms-settings:appsfeatures">⚙️ افتح التطبيقات المثبتة</a></p></div>'
+  +'<div class="card" style="margin-top:14px"><h2>🚀 برامج بدء التشغيل ('+d.startup.length+')'+tag('حقيقي — قراءة فقط','real')+'</h2>'
+  +(d.startup.length?'<div class="scrollbox"><table><tr><th>البرنامج</th><th>الأمر</th></tr>'
+   +d.startup.map(s=>'<tr><td>🚀 '+esc(s.name)+'</td><td dir="ltr" style="text-align:left">'+esc(s.command)+'</td></tr>').join('')+'</table></div>'
+   :'<p class="muted">لا توجد برامج بدء تشغيل ظاهرة</p>')
+  +'<p class="muted">تعطيل أي برنامج بدء تشغيل بيتم من مدير مهام ويندوز بموافقتك هناك.</p></div>'
+  +'<p class="muted">🕐 آخر قراءة: '+esc(d.time)+'</p>';},
+ async specs(){const d=await api('/api/specs');const rows=[['💻 الموديل',d.model],['⚙️ المعالج',d.cpu],['🔢 الأنوية',d.cores+' نواة / '+d.threads+' خيط'],['🧠 الرام',d.ramGB+' جيجا'],['🎮 كارت الشاشة',d.gpu],['🪟 النظام',d.os],['🔋 البطارية',d.batteryPct==null?'مش متاحة':d.batteryPct+'٪']];
+  document.getElementById('body-specs').innerHTML='<div class="card"><h2>💻 مواصفات جهازك'+tag('حقيقي — قراءة فقط','real')+'</h2><table>'+rows.map(r=>'<tr><th>'+r[0]+'</th><td>'+esc(r[1])+'</td></tr>').join('')+'</table><button class="btn ghost" onclick="loaders.specs()">🔁 حدّث المواصفات</button></div>';},
+ async tools(){const d=await api('/api/plugins');document.getElementById('body-tools').innerHTML=
+  '<input type="search" placeholder="🔍 ابحث في الأدوات…" oninput="filterTools(this.value)"><div class="grid" id="toolgrid" style="margin-top:14px">'
+  +d.modules.map(m=>'<div class="card tool" data-name="'+esc(m.name)+'"><h2>'+esc(m.icon||'🧩')+' '+esc(m.name)+tag(esc(m.status),m.status==='تجريبي'?'demo':'real')+'</h2><p class="muted">'+esc(m.description)+'</p><p class="muted">🏷️ إصدار '+esc(m.version)+' — وحدة منفصلة داخل النواة</p>'
+  +((m.permissions&&m.permissions.length)?'<p class="muted">🔐 الصلاحيات: '+m.permissions.map(esc).join('، ')+'</p>':'')+'</div>').join('')
+  +'</div><p class="muted">🧩 إضافات المنظم المثبتة: '+(d.installedPlugins.length?d.installedPlugins.map(p=>esc(p.name||p.id)).join('، '):'لا يوجد')+'</p>'
+  +'<p class="muted">🛒 متجر الإضافات: قريباً'+tag('تجريبي','demo')+' — مش هنفتحه قبل التوقيع وعزل الإضافات.</p>';},
+ council(){renderCouncil();},
+ async protection(){const d=await api('/api/protection');
+  document.getElementById('body-protection').innerHTML='<div class="grid">'
+  +'<div class="card"><h2>🛡️ حماية ويندوز Defender</h2>'
+  +'<p class="muted">حالة الحماية بتتشاف من أمان ويندوز نفسه، واللوحة ما بتلمسش إعدادات الحماية.</p>'
+  +'<p><a class="btn ghost" href="ms-settings:windowsdefender">🛡️ افتح أمان ويندوز</a></p></div>'
+  +'<div class="card"><h2>💾 نقاط الاستعادة'+tag('حقيقي — قراءة فقط','real')+'</h2>'
+  +'<p class="muted">قراءة وإنشاء نقاط الاستعادة غالباً بيحتاجوا صلاحيات مدير في ويندوز، فلو القائمة فاضية أو الإنشاء فشل ده مش معناه إن جهازك فيه مشكلة.</p>'
+  +(d.restorePoints.length?d.restorePoints.map(p=>'<p>💾 '+esc(p.description)+'<br><span class="muted">'+esc(p.created)+'</span></p>').join(''):'<p class="muted">لا توجد نقاط استعادة ظاهرة</p>')+'</div>'
+  +'<div class="card"><h2>✅ إجراءات بموافقتك الصريحة'+tag('تنفيذ حقيقي','real')+'</h2>'
+  +'<p class="muted">كل إجراء هنا بيطلب تأكيدك الأول، ومش بيتنفذ من غير موافقتك.</p>'
+  +'<p><button class="btn" onclick="gatedAction(\'/api/create-restore-point\',\'إنشاء نقطة استعادة دلوقتي؟ غالباً ويندوز هيحتاج صلاحيات مدير أو حماية النظام تكون مفعلة، ولو فشل هنقولك السبب بصراحة.\',()=>loaders.protection())">💾 إنشاء نقطة استعادة الآن</button></p>'
+  +'<p><button class="btn danger" onclick="gatedAction(\'/api/empty-recycle-bin\',\'تأكيد نهائي: إفراغ سلة المحذوفات هيمسح اللي فيها نهائياً ومش هيرجع. متأكد يا أبو أحمد؟\')">🗑️ إفراغ سلة المحذوفات</button></p></div>'
+  +'<div class="card"><h2>🗄️ النسخ الاحتياطي'+tag('تجريبي','demo')+'</h2><p class="muted">وحدة النسخ الاحتياطي والاستعادة المجربة هي الخطوة الجاية في ترتيب كيستو، قبل أي عمليات تنفيذية أوسع.</p></div></div>';},
+ async updates(){const d=await api('/api/updates');
+  document.getElementById('body-updates').innerHTML='<div class="grid">'
+  +'<div class="card"><h2>🖥️ لوحة التحكم HESHmat AI'+tag('حقيقي','real')+'</h2>'
+  +'<div class="big">إصدار '+esc(d.dashboardVersion)+'</div>'
+  +'<p class="muted">التحديث من جوه اللوحة بضغطة واحدة: بينزل الجديد من مستودعك على GitHub، ويتحقق من بصمة كل ملف، ويعمل نسخة احتياطية، ويتثبت ويعيد التشغيل لوحده، ولو فشل يرجع للنسخة اللي قبلها تلقائياً.</p>'
+  +'<p><button class="btn" onclick="checkDashboardUpdate()">🔍 في تحديث؟</button></p>'
+  +'<div id="update-result"></div></div>'
+  +'<div class="card"><h2>🗂️ مدير الملفات (المنظم)'+tag('حقيقي','real')+'</h2>'
+  +'<div class="big">جوه اللوحة</div>'
+  +'<p><button class="btn" onclick="show(\'files\')">🗂️ افتح مدير الملفات</button></p>'
+  +'<p class="muted">المنظم ما بقاش برنامج بره اللوحة؛ تحديثه بييجي مع تحديث اللوحة نفسها.</p></div>'
+  +'<div class="card"><h2>🪟 تحديثات ويندوز والتعريفات</h2>'
+  +'<p><a class="btn ghost" href="ms-settings:windowsupdate">🔄 افتح Windows Update</a></p>'
+  +'<p><a class="btn ghost" href="ms-settings:appsfeatures">📦 افتح التطبيقات المثبتة</a></p>'
+  +'<p class="muted">التثبيت بيتم من ويندوز نفسه بموافقتك هناك، واللوحة ما بتثبتش حاجة لوحدها.</p></div></div>'
+  +'<p><button class="btn ghost" onclick="loaders.updates()">🔍 افحص الإصدارات دلوقتي</button></p>'
+  +'<p class="muted">🕐 آخر فحص: '+esc(d.time)+'</p>';},
+ settings(){const simple=localStorage.getItem('uiMode')==='simple',quiet=localStorage.getItem('quiet')==='1';
+  document.getElementById('body-settings').innerHTML='<div class="card"><h2>⚙️ الإعدادات'+tag('حقيقي — محفوظة على جهازك','real')+'</h2>'
+  +'<div class="switch"><span>👁️ الوضع البسيط</span><input type="checkbox" '+(simple?'checked':'')+' onchange="localStorage.setItem(\'uiMode\',this.checked?\'simple\':\'advanced\');applySettings()"></div>'
+  +'<div class="switch"><span>🔕 الوضع الصامت (إسكات التنبيهات غير الحرجة)</span><input type="checkbox" '+(quiet?'checked':'')+' onchange="localStorage.setItem(\'quiet\',this.checked?\'1\':\'0\')"></div>'
+  +'<p><button class="btn ghost" onclick="show(\'updates\')">🔄 روح لقسم التحديثات</button></p>'
+  +'<p class="muted">📱 التحكم من الهاتف: آخر مرحلة'+tag('مستقبلي','demo')+'</p></div>';}
+};
+const ROOT_ICONS={C:'💽',D:'💽',Desktop:'🖥️',Downloads:'⬇️',Documents:'📄'};
+const ROOT_LABELS={Desktop:'سطح المكتب',Downloads:'التنزيلات',Documents:'المستندات'};
+let currentFolder='',clipboard=null;
+async function loadFiles(path){const el=document.getElementById('body-files');
+ const d=await api('/api/files'+(path?'?path='+enc(path):''));
+ if(d.error){el.innerHTML='<p>⚠️ المجلد ده مش موجود أو مش متاح: '+esc(d.path)+'</p>';return;}
+ currentFolder=d.path;
+ const typeOf=n=>{const e=n.split('.').pop().toLowerCase();
+  if(['jpg','jpeg','png','gif','webp','bmp'].includes(e))return['🖼️','صورة'];
+  if(['mp4','mkv','avi','mov','webm'].includes(e))return['🎬','فيديو'];
+  if(['mp3','wav','ogg','m4a'].includes(e))return['🎵','صوت'];
+  if(['pdf','doc','docx','xls','xlsx','txt'].includes(e))return['📄','مستند'];return['📦','ملف'];};
+ el.innerHTML='<div class="card"><h2>🗂️ مدير الملفات — المنظم جوه اللوحة'+tag('حقيقي','real')+'</h2>'
+ +'<div class="roots">'+d.roots.map(r=>'<button class="btn ghost nav-path" data-path="'+esc(r.path)+'">'+(ROOT_ICONS[r.label]||'📁')+' '+esc(ROOT_LABELS[r.label]||r.label)+'</button>').join('')
+ +(d.parent?'<button class="btn ghost nav-path" data-path="'+esc(d.parent)+'">⬆️ اللي فوقه</button>':'')
+ +'<button class="btn ghost" data-open-folder="'+esc(d.path)+'">📂 افتح في مستكشف ويندوز</button></div>'
+ +'<p class="muted" dir="ltr" style="text-align:left">'+esc(d.path)+'</p>'
+ +'<div class="roots">'
+ +'<button class="btn ghost" onclick="fmCopy(false)">📋 نسخ المحدد</button>'
+ +'<button class="btn ghost" onclick="fmCopy(true)">✂️ قص / نقل المحدد</button>'
+ +'<button class="btn" onclick="fmPaste()" '+(clipboard?'':'disabled')+'>📌 لصق هنا'+(clipboard?' ('+clipboard.sources.length+' — '+(clipboard.cut?'نقل':'نسخ')+')':'')+'</button>'
+ +'<button class="btn ghost" onclick="fmRename()">✏️ إعادة تسمية</button>'
+ +'<button class="btn danger" onclick="fmRecycle()">🗑️ مسح لسلة المحذوفات</button>'
+ +'<button class="btn ghost" onclick="fmMkdir()">📁 مجلد جديد</button></div>'
+ +'<div class="roots">'
+ +'<button class="btn" onclick="fmOrganize()">🧹 تنظيم المجلد بضغطة واحدة</button>'
+ +'<button class="btn ghost" onclick="fmScan()">🔍 فحص المجلد: كبير ومكرر ومؤقت</button>'
+ +'<button class="btn ghost" onclick="fmLog()">📜 سجل العمليات والتراجع</button></div>'
+ +'<div id="fm-plan"></div><div id="fm-extra"></div>'
+ +'<input type="search" placeholder="🔍 ابحث في المجلد ده…" oninput="filterRows(this.value,\'file-row\')">'
+ +'<table><tr><th><input type="checkbox" onchange="document.querySelectorAll(\'.fm-check\').forEach(c=>c.checked=this.checked)"></th><th>الاسم</th><th>النوع</th><th>الحجم</th><th>آخر تعديل</th></tr>'
+ +d.items.map(i=>{const check='<td><input type="checkbox" class="fm-check" data-path="'+esc(i.path)+'"></td>';
+   if(i.isDir)return'<tr class="file-row" data-name="'+esc(i.name)+'">'+check+'<td class="dir nav-path" data-path="'+esc(i.path)+'" style="cursor:pointer">📁 '+esc(i.name)+'</td><td>مجلد</td><td>—</td><td>'+esc(i.modified)+'</td></tr>';
+   const t=typeOf(i.name);return'<tr class="file-row" data-name="'+esc(i.name)+'">'+check+'<td>'+t[0]+' '+esc(i.name)+'</td><td>'+t[1]+'</td><td>'+(i.sizeMB>=1024?(i.sizeMB/1024).toFixed(2)+' جيجا':i.sizeMB+' ميجا')+'</td><td>'+esc(i.modified)+'</td></tr>';}).join('')
+ +'</table>'+(d.truncated?'<p class="muted">⚠️ المجلد كبير، معروض أول 500 عنصر بس والبحث في المعروض فقط.</p>':'')
+ +'<p class="muted">🛡️ كل عملية بتتعرض كخطة الأول ومش بتتنفذ إلا بموافقتك. المسح لسلة المحذوفات بس، ومفيش مسح نهائي ولا لمس لملفات النظام، ومش هنكتب فوق ملف موجود.</p></div>';}
+function fmSelected(){return[...document.querySelectorAll('.fm-check:checked')].map(c=>c.dataset.path);}
+const FM_LABELS={copy:'نسخ',move:'نقل',rename:'إعادة تسمية',recycle:'مسح لسلة المحذوفات',mkdir:'إنشاء مجلد',organize:'تنظيم المجلد'};
+let pendingPlan=null;
+async function fmShowPlan(body){
+ const plan=body.action==='organize'?await api('/api/organize-plan?path='+enc(body.path)):await apiPost('/api/file-plan',body);
+ pendingPlan={body:body,plan:plan};
+ const el=document.getElementById('fm-plan');
+ if(!plan.items||!plan.items.length){
+  el.innerHTML='<div class="card"><h2>⚠️ مفيش حاجة تتنفذ</h2>'+(plan.errors||[]).map(e=>'<p>'+esc(e)+'</p>').join('')+'</div>';return;}
+ el.innerHTML='<div class="card"><h2>📋 خطة '+esc(FM_LABELS[body.action]||body.action)+' — راجعها يا أبو أحمد</h2>'
+ +'<table><tr><th>من</th><th>إلى</th><th>الحجم</th></tr>'
+ +plan.items.slice(0,100).map(i=>'<tr><td dir="ltr" style="text-align:left">'+esc(i.source||'—')+'</td><td dir="ltr" style="text-align:left">'+esc(i.destination||'سلة المحذوفات 🗑️')+'</td><td>'+i.sizeMB+' ميجا</td></tr>').join('')
+ +'</table>'+(plan.items.length>100?'<p class="muted">ومعروض أول 100 من '+plan.items.length+' عنصر.</p>':'')
+ +'<p>📦 الإجمالي: '+plan.items.length+' عنصر — '+(plan.totalMB||0)+' ميجا</p>'
+ +(plan.errors&&plan.errors.length?plan.errors.map(e=>'<p>⚠️ '+esc(e)+'</p>').join(''):'')
+ +(body.action==='recycle'?'<p>🗑️ اللي هيتمسح هيروح سلة المحذوفات وتقدر ترجعه منها، مش مسح نهائي.</p>':'')
+ +'<p><button class="btn" onclick="fmExecute()">✅ موافق، نفذ الخطة</button> '
+ +'<button class="btn ghost" onclick="document.getElementById(\'fm-plan\').innerHTML=\'\';pendingPlan=null">❌ إلغاء</button></p></div>';
+ el.scrollIntoView({behavior:'smooth'});}
+async function fmExecute(){if(!pendingPlan)return;
+ try{const d=await apiPost('/api/file-op',Object.assign({},pendingPlan.body,{confirm:true}));
+  pendingPlan=null;
+  alert(d.ok?'✅ تم التنفيذ يا أبو أحمد ('+(d.done?d.done.length:0)+' عنصر) واتسجل في سجل العمليات'
+   :'⚠️ التنفيذ ما كملش: '+JSON.stringify(d.failed||d.errors||d.error||'سبب غير معروف'));
+  if(clipboard&&clipboard.cut)clipboard=null;
+  await loadFiles(currentFolder);
+ }catch(e){alert('⚠️ '+e.message);}}
+function fmCopy(cut){const sel=fmSelected();
+ if(!sel.length){alert('⚠️ علّم على ملف أو مجلد الأول');return;}
+ clipboard={cut:cut,sources:sel};
+ alert((cut?'✂️ قصيت ':'📋 نسخت ')+sel.length+' عنصر. روح للمجلد اللي عاوزه ودوس «لصق هنا».');
+ loadFiles(currentFolder);}
+async function fmPaste(){if(!clipboard)return;
+ await fmShowPlan({action:clipboard.cut?'move':'copy',sources:clipboard.sources,destination:currentFolder});}
+async function fmRename(){const sel=fmSelected();
+ if(sel.length!==1){alert('⚠️ علّم على عنصر واحد بس لإعادة التسمية');return;}
+ const oldName=sel[0].split(/[\\/]/).pop();
+ const newName=prompt('✏️ الاسم الجديد:',oldName);
+ if(!newName||newName===oldName)return;
+ await fmShowPlan({action:'rename',sources:sel,newName:newName});}
+async function fmRecycle(){const sel=fmSelected();
+ if(!sel.length){alert('⚠️ علّم على ملف أو مجلد الأول');return;}
+ await fmShowPlan({action:'recycle',sources:sel});}
+async function fmMkdir(){const name=prompt('📁 اسم المجلد الجديد:');
+ if(!name)return;
+ await fmShowPlan({action:'mkdir',destination:currentFolder.replace(/[\\/]+$/,'')+'\\'+name});}
+async function fmOrganize(){await fmShowPlan({action:'organize',path:currentFolder});}
+async function fmScan(){const el=document.getElementById('fm-extra');
+ el.innerHTML='<div class="card"><p>🔍 بفحص المجلد… المجلدات الكبيرة ممكن تاخد وقت.</p></div>';
+ try{const d=await api('/api/scan?path='+enc(currentFolder));
+  if(!d.ok){el.innerHTML='<div class="card"><p>⚠️ '+esc(d.error)+'</p></div>';return;}
+  el.innerHTML='<div class="card"><h2>🔍 نتيجة فحص المجلد'+tag('حقيقي','real')+'</h2>'
+  +'<p>📦 '+d.fileCount+' ملف — الإجمالي '+d.totalGB+' جيجا'+(d.truncated?' (الفحص وقف عند 20000 ملف)':'')+'</p>'
+  +'<h2>🐘 أكبر الملفات</h2><table><tr><th></th><th>الملف</th><th>الحجم</th></tr>'
+  +d.largest.map(f=>'<tr><td><input type="checkbox" class="fm-check" data-path="'+esc(f.path)+'"></td><td dir="ltr" style="text-align:left">'+esc(f.path)+'</td><td>'+f.sizeMB+' ميجا</td></tr>').join('')+'</table>'
+  +'<h2>👯 ملفات مكررة مؤكدة بالهاش ('+d.duplicates.length+' مجموعة)</h2>'
+  +(d.duplicates.length?d.duplicates.map(g=>'<p>📄 '+g.sizeMB+' ميجا × '+g.paths.length+' نسخ:<br>'+g.paths.map(x=>'<label><input type="checkbox" class="fm-check" data-path="'+esc(x)+'"> <span dir="ltr">'+esc(x)+'</span></label>').join('<br>')+'</p>').join('')
+   :'<p class="muted">لا توجد مكررات مؤكدة أكبر من 1 ميجا في المجلد ده.</p>')
+  +'<h2>🧹 ملفات مؤقتة قديمة قابلة للتنظيف</h2>'
+  +(d.temp.length?d.temp.map((t,i)=>'<p>🗑️ '+esc(t.path)+' — '+t.count+' ملف، '+t.sizeMB+' ميجا '
+    +'<button class="btn danger" onclick="fmTempClean('+i+')">اعرض خطة تنظيفها</button></p>').join('')
+   :'<p class="muted">لا توجد ملفات مؤقتة قديمة ظاهرة.</p>')
+  +'<p class="muted">علّم على اللي عاوز تمسحه ودوس «مسح لسلة المحذوفات» فوق، وهتتعرض الخطة قبل التنفيذ. حدود الفحص: مكررات أكبر من 1 ميجا مؤكدة بالهاش، وأول 20000 ملف.</p></div>';
+  window._fmTemp=d.temp;
+ }catch(e){el.innerHTML='<div class="card"><p>⚠️ '+esc(e.message)+'</p></div>';}}
+async function fmTempClean(i){const t=(window._fmTemp||[])[i];if(!t)return;
+ await fmShowPlan({action:'recycle',sources:t.sources});}
+async function fmLog(){const el=document.getElementById('fm-extra');
+ try{const d=await api('/api/operations');
+  el.innerHTML='<div class="card"><h2>📜 سجل العمليات'+tag('حقيقي','real')+'</h2>'
+  +(d.operations.length?'<table><tr><th>الوقت</th><th>العملية</th><th>من</th><th>إلى</th><th>تراجع</th></tr>'
+   +d.operations.map(o=>'<tr><td>'+esc(o.time)+'</td><td>'+esc(FM_LABELS[o.action]||o.action)+'</td><td dir="ltr" style="text-align:left">'+esc(o.source||'—')+'</td><td dir="ltr" style="text-align:left">'+esc(o.destination||'سلة المحذوفات')+'</td><td>'+(o.undoable?'<button class="btn ghost" onclick="fmUndo(\''+esc(o.id)+'\')">↩️ تراجع</button>':'من سلة المحذوفات يدوياً')+'</td></tr>').join('')+'</table>'
+   :'<p class="muted">لسه مفيش عمليات متسجلة.</p>')+'</div>';
+ }catch(e){el.innerHTML='<div class="card"><p>⚠️ '+esc(e.message)+'</p></div>';}}
+async function fmUndo(logId){
+ if(!confirm('↩️ متأكد إنك عاوز تتراجع عن العملية دي؟'))return;
+ try{const d=await apiPost('/api/undo',{logId:logId,confirm:true});
+  alert(d.ok?'✅ اتراجعنا يا أبو أحمد':'⚠️ '+(d.error||'التراجع ما تمش'));
+  await loadFiles(currentFolder);
+ }catch(e){alert('⚠️ '+e.message);}}
+document.addEventListener('click',async e=>{
+ const t=e.target.closest('.nav-path');
+ if(t){loadFiles(t.dataset.path).catch(err=>{document.getElementById('body-files').innerHTML='<div class="card"><p>⚠️ '+esc(err.message)+'</p></div>';});return;}
+ const o=e.target.closest('[data-open-folder]');
+ if(o){try{const d=await api('/api/open-folder?path='+enc(o.dataset.openFolder),{noRetry:true});
+   if(!d.ok)alert('⚠️ مش قادر أفتح المجلد ده');}catch(err){alert('⚠️ '+err.message);}}});
+function filterRows(q,cls){document.querySelectorAll('.'+cls).forEach(r=>r.style.display=r.dataset.name.includes(q)?'':'none');}
+function filterTools(q){document.querySelectorAll('.tool').forEach(r=>r.style.display=r.dataset.name.includes(q)?'':'none');}
+function applySettings(){document.body.classList.toggle('simple',localStorage.getItem('uiMode')==='simple');}
+/* ===== مجلس MISO =====
+   الواجهة كاملة دلوقتي، والربط الحقيقي وحدة جاية: المفاتيح هتتحفظ
+   محمية بره الواجهة (مخزن بيانات اعتماد ويندوز) والسيرفر المحلي هو
+   اللي هيكلم واجهات الأعضاء الرسمية، فالمفاتيح عمرها ما هتظهر في
+   المتصفح. كيستو خط خاص خارج المجموعة دايماً. */
+const COUNCIL_MEMBERS=[
+ ['all','👥','كل المجلس','الكل يرد في دوره'],
+ ['mizo','🧭','ميزو','الإدارة والتنسيق ورئاسة المجلس'],
+ ['kesto','🔍','كيستو','مراجعة الجودة والمصادر — خط خاص خارج المجموعة، لا يُنشر باسمه في مجموعة'],
+ ['claude','✍️','Claude','الكتابة والبرمجة'],
+ ['gemini','🔎','Gemini','البحث والتحليل'],
+ ['chatgpt','💬','ChatGPT','التحليل والتخطيط']];
+let councilTarget='all';
+function councilChat(){try{return JSON.parse(localStorage.getItem('councilChat')||'[]');}catch(e){return[];}}
+function renderCouncil(){
+ let extra=[];try{extra=JSON.parse(localStorage.getItem('councilExtra')||'[]');}catch(e){extra=[];}
+ document.getElementById('body-council').innerHTML=
+ '<div class="card"><h2>🤖 أعضاء المجلس'+tag('تجريبي — الربط الحقيقي وحدة جاية','demo')+'</h2>'
+ +'<div class="chips">'+COUNCIL_MEMBERS.filter(m=>m[0]!=='kesto').map(m=>'<button class="chip'+(councilTarget===m[0]?' active':'')+'" onclick="councilTarget=\''+m[0]+'\';renderCouncil()">'+m[1]+' '+m[2]+'</button>').join('')+'<span class="chip" title="خط خاص خارج المجموعة">🔍 كيستو — خط خاص 🔒</span>'
+ +extra.map((m,i)=>'<button class="chip'+(councilTarget==='extra'+i?' active':'')+'" onclick="councilTarget=\'extra'+i+'\';renderCouncil()">🤖 '+esc(m.name)+'</button>').join('')+'</div>'
+ +COUNCIL_MEMBERS.slice(1).map(m=>'<div class="msg"><b>'+m[1]+' '+m[2]+'</b><div class="muted">'+m[3]+'</div></div>').join('')
+ +extra.map(m=>'<div class="msg"><b>🤖 '+esc(m.name)+'</b><div class="muted">'+esc(m.kind)+' — مضاف منك، الربط الحقيقي وحدة جاية</div></div>').join('')
+ +'<div class="chatlog" id="council-log">'
+ +councilChat().map(m=>'<div class="msg'+(m.me?' me':'')+'"><b>'+esc(m.who)+'</b>'+(m.demo?tag('مثال تجريبي','demo'):'')+'<div>'+esc(m.text)+'</div></div>').join('')
+ +'</div>'
+ +'<input type="text" id="council-q" placeholder="✍️ اكتب كلامك للمجلس يا أبو أحمد…" onkeydown="if(event.key===\'Enter\')councilAsk()">'
+ +'<p><button class="btn" onclick="councilAsk()">📨 ابعت للمجلس</button> '
+ +'<button class="btn ghost" onclick="if(confirm(\'مسح محادثة المجلس من اللوحة؟\')){localStorage.removeItem(\'councilChat\');renderCouncil();}">🗑️ امسح المحادثة</button></p>'
+ +'<p class="muted">🔐 الربط الحقيقي بالأعضاء عبر واجهاتهم الرسمية وحدة جاية، والمفاتيح هتتحفظ محمية بره الواجهة ومش هتظهر في المتصفح أبداً. لحد ما الربط يجهز، الردود هنا أمثلة تجريبية موسومة بصدق.</p></div>'
+ +'<div class="card" style="margin-top:14px"><h2>➕ إضافة برنامج ذكاء اصطناعي</h2>'
+ +'<input type="text" id="ai-name" placeholder="🏷️ اسم البرنامج…">'
+ +'<p><select id="ai-kind"><option>محادثة وتحليل</option><option>بحث</option><option>برمجة</option><option>صور</option><option>فيديو</option><option>صوت</option></select></p>'
+ +'<p><button class="btn" onclick="addAiProgram()">➕ ضيفه للمجلس</button></p>'
+ +'<p class="muted">🔑 مفيش إدخال مفاتيح هنا أبداً — المفتاح بيتحط في خطوة محمية بره الواجهة وقت الربط الحقيقي.</p></div>';
+ const log=document.getElementById('council-log');if(log)log.scrollTop=log.scrollHeight;}
+function councilAsk(){const input=document.getElementById('council-q');const q=input.value.trim();if(!q)return;
+ const chat=councilChat();chat.push({who:'👑 أبو أحمد',text:q,me:true});
+ const member=COUNCIL_MEMBERS.find(m=>m[0]===councilTarget);
+ const who=councilTarget==='all'?'🧭 ميزو (رئيس المجلس)':(member?member[1]+' '+member[2]:'🤖 العضو المضاف');
+ chat.push({who:who,demo:true,text:'استلمت كلامك يا أبو أحمد: «'+q+'». دي محاكاة لحد ما الربط الحقيقي يجهز كوحدة جاية، وساعتها كل عضو هيرد بنفسه وباسمه.'});
+ localStorage.setItem('councilChat',JSON.stringify(chat.slice(-100)));renderCouncil();}
+function addAiProgram(){const name=document.getElementById('ai-name').value.trim();if(!name){alert('⚠️ اكتب اسم البرنامج الأول');return;}
+ let extra=[];try{extra=JSON.parse(localStorage.getItem('councilExtra')||'[]');}catch(e){extra=[];}
+ extra.push({name:name,kind:document.getElementById('ai-kind').value});
+ localStorage.setItem('councilExtra',JSON.stringify(extra));renderCouncil();
+ alert('✅ اتضاف «'+name+'» لقائمة المجلس. الربط الحقيقي وحدة جاية.');}
+let currentSection='home',serverWasDown=false;
+const _show=show;show=function(id){currentSection=id;_show(id);};
+async function watchServer(){
+ try{
+  const r=await fetch('/api/health',{headers:{'X-HESHmat-Dashboard':'1'}});
+  if(!r.ok)throw new Error('health');
+  if(serverWasDown){serverWasDown=false;hideServerBanner();show(currentSection);}
+ }catch(e){
+  if(!serverWasDown){serverWasDown=true;showServerBanner();}
+ }
+}
+function showServerBanner(){
+ if(document.getElementById('server-banner'))return;
+ const b=document.createElement('div');b.id='server-banner';b.className='banner';
+ b.innerHTML='⚠️ <b>السيرفر المحلي وقف.</b> دوس دبل كليك على أيقونة HESHmat AI على سطح المكتب عشان تشغّله تاني، لو رجع على نفس العنوان الصفحة دي هتتصل بيه لوحدها، ولو فتحت نافذة جديدة اشتغل منها. <button class="btn" onclick="watchServer()">🔁 إعادة المحاولة دلوقتي</button>';
+ document.querySelector('main').prepend(b);}
+function hideServerBanner(){const b=document.getElementById('server-banner');if(b)b.remove();}
+setInterval(watchServer,5000);
+async function checkDashboardUpdate(){const el=document.getElementById('update-result');
+ el.innerHTML='<p>🔍 بفحص مصدر التحديث…</p>';
+ try{const d=await api('/api/update-check');
+  if(!d.ok){el.innerHTML='<p>⚠️ '+esc(d.error)+'</p>';return;}
+  if(!d.updateAvailable){el.innerHTML='<p>✅ إنت على أحدث نسخة يا أبو أحمد (إصدار '+esc(d.currentVersion)+')</p>';return;}
+  el.innerHTML='<p>🆕 في تحديث جديد: إصدار '+esc(d.latestVersion)+'</p>'
+  +(d.notes?'<p class="muted">'+esc(d.notes)+'</p>':'')
+  +'<p><button class="btn" onclick="installDashboardUpdate()">⬇️ حدّث دلوقتي بضغطة واحدة</button></p>';
+ }catch(e){el.innerHTML='<p>⚠️ '+esc(e.message)+'</p>';}}
+async function installDashboardUpdate(){
+ if(!confirm('⬇️ هنزل التحديث ونتحقق من بصمة كل ملف ونعمل نسخة احتياطية وبعدين اللوحة هتعيد تشغيل نفسها. لو فشل هترجع للنسخة الحالية تلقائياً. موافق يا أبو أحمد؟'))return;
+ const el=document.getElementById('update-result');
+ el.innerHTML='<p>⬇️ بنزل التحديث ونتحقق منه…</p>';
+ try{const d=await apiPost('/api/update-install',{confirm:true});
+  if(d.ok&&d.restart){el.innerHTML='<p>🔄 التحديث اتنزل واتحقق منه. اللوحة بتعيد تشغيل نفسها دلوقتي، استنى ثواني وافتحها من أيقونة سطح المكتب لو ما فتحتش لوحدها.</p>';}
+  else if(d.ok){el.innerHTML='<p>✅ '+esc(d.message||'إنت على أحدث نسخة')+'</p>';}
+  else{el.innerHTML='<p>⚠️ التحديث ما تمش ومفيش حاجة اتغيرت: '+esc(d.error||'سبب غير معروف')+'</p>';}
+ }catch(e){el.innerHTML='<p>⚠️ '+esc(e.message)+'</p>';}}
+applySettings();show('home');
+</script>
+</body>
+</html>
