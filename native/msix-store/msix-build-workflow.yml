@@ -1,0 +1,25 @@
+# جاهز للرفع بجلسة متصفح إلى .github/workflows/msix-build.yml
+# (موصّل GitHub لا يعدّل workflows). يحتاج مجلد native/msix-store/Assets
+# مرفوعاً في المستودع أولاً (ملفات PNG ثنائية لا يدفعها الموصّل).
+name: msix-build
+on:
+  workflow_dispatch:
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build MSIX with MakeAppx (Store identity)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path native/msix-store/Assets/Square310x310Logo.png)) {
+            throw "Assets missing: upload native/msix-store/Assets first"
+          }
+          ./native/msix-store/build-msix.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heshmatai-msix
+          path: native/msix-store/out/HESHmatAI_1.0.1.0_x64.msix

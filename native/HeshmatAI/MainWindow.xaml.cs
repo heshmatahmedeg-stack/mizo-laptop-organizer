@@ -26,7 +26,7 @@ public partial class MainWindow : Window
     private static string DataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HESHmatAI");
     private static string LogFile => Path.Combine(DataDir, "operations.log");
     private string _page = "home";
-    // إعدادات محفوظة: الوضع البسيط (5 أقسام). مدير الملفات بصلاحيات كاملة فوراً بقرار أبو أحمد 2026-12-18،
+    // إعدادات محفوظة: الوضع البسيط (5 أقسام). مدير الملفات بصلاحيات كاملة فوراً،
     // خلافاً لاعتراض المجلس وترتيب كيستو (حماية ونسخ قبل صلاحيات واسعة) — الضمانات الأخرى كلها باقية.
     private static string SettingsFile => Path.Combine(DataDir, "settings.json");
     private static string CacheFile => Path.Combine(DataDir, "last-reading.json");
@@ -256,7 +256,7 @@ public partial class MainWindow : Window
         _page = "files";
         Title("🗂️ مدير الملفات — المنظم جوه اللوحة");
         Content.Children.Add(Txt("علّم على ملفات وانسخ/قص/الصق/غيّر الاسم/امسح لسلة المحذوفات. كل عملية حساسة بموافقتك الأول، ومفيش كتابة فوق ملف موجود، وملفات النظام محمية."));
-        Content.Children.Add(Card(Txt("✅ صلاحيات كاملة فوراً بقرار أبو أحمد: قص ونقل ومسح وتغيير اسم من غير انتظار نسخ احتياطي. الضمانات باقية: خطة وموافقة صريحة بالأسماء قبل التنفيذ، المسح لسلة المحذوفات بس، ملفات النظام محمية، مفيش كتابة فوق موجود، وتراجع وسجل عمليات.")));
+        Content.Children.Add(Card(Txt("✅ صلاحيات كاملة: قص ونقل ومسح وتغيير اسم. الضمانات باقية: خطة وموافقة صريحة بالأسماء قبل التنفيذ، المسح لسلة المحذوفات بس، ملفات النظام محمية، مفيش كتابة فوق موجود، وتراجع وسجل عمليات.")));
         var places = new WrapPanel();
         foreach (var (name, path) in new[] { ("سطح المكتب", Environment.GetFolderPath(Environment.SpecialFolder.Desktop)), ("التنزيلات", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")), ("المستندات", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)), ("C:\\", "C:\\"), ("D:\\", "D:\\") })
             places.Children.Add(Btn(name, () => { _folder = path; RefreshFiles(); }));
@@ -593,7 +593,7 @@ public partial class MainWindow : Window
             row2.Children.Add(Btn($"اسأل {p}", async () =>
             {
                 var q = input.Text.Trim(); if (q.Length == 0) return;
-                chat.AppendText($"\n🧑 أبو أحمد: {q}\n");
+                chat.AppendText($"\n🧑 أنت: {q}\n");
                 var key = LoadKey(p);
                 if (key == null) { chat.AppendText($"⚠️ {p}: احفظ مفتاحه الأول من فوق عشان يرد حقيقي.\n"); return; }
                 if (AiUsedToday(p) >= _aiDailyCap) { chat.AppendText($"🛑 {p}: وصلت سقف الإنفاق اليومي ({_aiDailyCap} سؤال). ارفعه من الإعدادات في الوضع المتقدم لو قررت.\n"); return; }
@@ -728,16 +728,16 @@ public partial class MainWindow : Window
         var simple = new CheckBox { Content = "الوضع البسيط (5 أقسام واضحة)", IsChecked = _simpleMode };
         simple.Click += (_, _) => { _simpleMode = simple.IsChecked == true; SaveSettings(); BuildNav(); };
         sp.Children.Add(simple);
-        sp.Children.Add(Txt("✅ مدير الملفات بصلاحيات كاملة فوراً بقرار أبو أحمد 2026-12-18 (إلغاء تقييد القص والمسح لحد أول نسخ احتياطي، خلافاً لاعتراض المجلس وترتيب كيستو). الضمانات باقية: موافقة صريحة بالأسماء، مسح للسلة بس، حماية نظام، تراجع وسجل."));
+        sp.Children.Add(Txt("✅ مدير الملفات بصلاحيات كاملة. الضمانات باقية: موافقة صريحة بالأسماء، مسح للسلة بس، حماية نظام، تراجع وسجل."));
         var capRow = new WrapPanel();
         capRow.Children.Add(Txt("سقف أسئلة الذكاء الاصطناعي اليومي لكل نموذج:"));
         var capBox = new TextBox { Text = _aiDailyCap.ToString(), Width = 70 };
         capRow.Children.Add(capBox);
         capRow.Children.Add(Btn("💾 احفظ السقف", () => { if (int.TryParse(capBox.Text, out var v)) { _aiDailyCap = Math.Clamp(v, 1, 1000); SaveSettings(); MessageBox.Show($"السقف اليومي بقى {_aiDailyCap} سؤال لكل نموذج."); } }));
         sp.Children.Add(capRow);
-        sp.Children.Add(Txt(BackupDone ? "✅ أول نسخة احتياطية اتعملت واتسجلت." : "لسه ما اتعملتش أول نسخة احتياطية — وده ما بيقيدش مدير الملفات بقرار أبو أحمد، بس النسخ الاحتياطي لسه مهم."));
+        sp.Children.Add(Txt(BackupDone ? "✅ أول نسخة احتياطية اتعملت واتسجلت." : "لسه ما اتعملتش أول نسخة احتياطية — النسخ الاحتياطي مهم لحماية ملفاتك."));
         sp.Children.Add(Txt("⏸️ مؤجل حالياً بقرار المجلس: متجر الإضافات، الحساب الموحد، والمزامنة السحابية — مخاطرة وتعقيد بلا عائد لمستخدم واحد دلوقتي."));
-        sp.Children.Add(Txt("HESHmat AI — لوحة التحكم الشاملة، إصدار 1.0.1 (لسه ما اتجربش على ويندوز أبو أحمد — أول تشغيل عنده هو الحكم)"));
+        sp.Children.Add(Txt("HESHmat AI — لوحة التحكم الشاملة، إصدار 1.0.1"));
         Content.Children.Add(Card(sp));
     }
 }

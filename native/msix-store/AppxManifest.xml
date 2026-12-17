@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HESHmat AI — AppxManifest لرفع MSIX على Microsoft Store
+  قيم الهوية من Partner Center بعد حجز الاسم (Product ID 9NMJ3FTGL08T).
+  سكربت build-msix.ps1 يقدر يبدلها من الباراميترات عند الحاجة.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap rescap desktop">
+
+  <!-- Name و Publisher: انسخهم حرفياً من Partner Center، أي اختلاف = رفض الحزمة -->
+  <!-- Version: أربع خانات، والخانة الأخيرة لازم صفر (المتجر بيحتفظ بيها) -->
+  <Identity
+    Name="HESHmatAI.HESHmatAI"
+    Publisher="CN=6CB3B7EC-7EC2-4EE5-9F14-A1D8FE86E2C3"
+    Version="1.0.1.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>HESHmat AI</DisplayName>
+    <PublisherDisplayName>HESHmatAI</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="ar-EG" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application Id="HESHmatAI" Executable="HESHmatAI.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="HESHmat AI"
+        Description="لوحة التحكم الشاملة لجهازك — إدارة ملفات وبرامج وذكاء اصطناعي بالعربي"
+        BackgroundColor="#121417"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Wide310x150Logo="Assets\Wide310x150Logo.png"
+          Square71x71Logo="Assets\Square71x71Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- برنامج سطح مكتب كامل (WPF): إدارة ملفات وقراءة مواصفات الجهاز -->
+    <rescap:Capability Name="runFullTrust" />
+    <!-- الاتصال بخدمات الذكاء الاصطناعي بمفاتيح المستخدم نفسه -->
+    <Capability Name="internetClient" />
+  </Capabilities>
+</Package>
