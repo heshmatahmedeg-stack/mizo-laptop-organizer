@@ -1,0 +1,30 @@
+name: windows-build
+on:
+  push:
+    paths:
+      - "native/**"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build (Release, win-x64)
+        run: dotnet build native/HeshmatAI/HeshmatAI.csproj -c Release -r win-x64 --nologo
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse native/HeshmatAI/bin/Release -Filter HESHmatAI.exe | Select-Object -First 1
+          if (-not $exe) { throw "HESHmatAI.exe not found" }
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "البرنامج قفل لوحده، كود الخروج $($p.ExitCode)" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "Smoke test passed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heshmatai-win-x64
+          path: native/HeshmatAI/bin/Release/net8.0-windows/win-x64/
