@@ -99,13 +99,25 @@ function Copy-UpdateFiles {
             New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
         }
         Copy-Item -LiteralPath $source -Destination $target -Force
+        # These files were hash-verified against the published
+        # manifest before this helper ran (or are the user's own
+        # backup on rollback). Clear any Mark of the Web from the
+        # dashboard's own file so Smart App Control does not block
+        # it later; the protection itself stays fully on.
+        try { Unblock-File -LiteralPath $target -ErrorAction Stop }
+        catch { Write-UpdateLog "Could not unblock $relative : $($_.Exception.Message)" }
     }
 }
 
 function Start-DashboardAndCheck {
     param([string]$ExpectedVersion)
-    $launcher = Join-Path $dashboardFolder 'RUN-DASHBOARD.cmd'
-    Start-Process -FilePath $launcher
+    # Start through the signed Windows powershell.exe, never by
+    # opening a .cmd file: Smart App Control blocks downloaded
+    # script files that carry the Mark of the Web.
+    $powershellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $powershellExe)) { $powershellExe = 'powershell.exe' }
+    $serverPath = Join-Path $dashboardFolder 'server.ps1'
+    Start-Process -FilePath $powershellExe -WorkingDirectory $dashboardFolder -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + $serverPath + '"')
     foreach ($attempt in 1..30) {
         Start-Sleep -Seconds 1
         $portFile = Join-Path $dashboardFolder 'dashboard-port.txt'

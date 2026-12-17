@@ -1,6 +1,6 @@
 {
- "version": "0.1.3",
- "notes": "مدير الملفات جوه اللوحة بدل المنظم الخارجي، إصلاح Failed to fetch، وتحديث ذاتي بضغطة واحدة مع نسخة احتياطية وتراجع تلقائي.",
+ "version": "0.1.4",
+ "notes": "إصلاح حجب التحكم الذكي في التطبيقات: أيقونة سطح المكتب تشغّل اللوحة عبر powershell.exe الموقّع من مايكروسوفت، وإزالة علامة الويب من ملفات اللوحة المثبتة فقط، والحماية شغالة زي ما هي.",
  "files": [
   {
    "path": "INSTALL.cmd",
@@ -15,12 +15,12 @@
   {
    "path": "index.html",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/index.html",
-   "sha256": "9a1827c314e5f40ff929055efa6d7a8416268232f75014aeaa50726de09cadb5"
+   "sha256": "dc498a3be15c267442d49adc0eb9317162e518b36910a3b5df264f89e8562337"
   },
   {
    "path": "install.ps1",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/install.ps1",
-   "sha256": "405ac0a2fc2c2b390904c51bdacedbc6b3f1583f858da81f5ba3f2e10fbcf14e"
+   "sha256": "b71494abc0793205ed8422daad6678ee2a64bdd8fa317a0b4540956c7e2762c3"
   },
   {
    "path": "modules/01-home.json",
@@ -30,7 +30,7 @@
   {
    "path": "modules/02-files.json",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/02-files.json",
-   "sha256": "244b2ee96b7cafa7e6214a3644f039263465a656c4a084d43b6f113f3e6a596c"
+   "sha256": "b68adb2df4fea3197fd08fe8e22eeaa52be02ddfd071118617ac03d88a38223b"
   },
   {
    "path": "modules/04-specs.json",
@@ -65,17 +65,17 @@
   {
    "path": "modules/10-updates.json",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/modules/10-updates.json",
-   "sha256": "0691fc95a06d2b0d8b188f1f65714317392e4fec81fb6201d1048b82b3b36eca"
+   "sha256": "3d73a5233474a0940af6e35a287ef7f52a258010b3e0a6fb3d2ec570462ff7de"
   },
   {
    "path": "server.ps1",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/server.ps1",
-   "sha256": "e69cc0582c9af6b141791953c663f2c28899966417ec4875185b2ae6ba51e487"
+   "sha256": "cffd73fe67bac33de035007912e79443d46ec101fefbe2b3b8c2da036811695f"
   },
   {
    "path": "updater.ps1",
    "url": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/dashboard/updater.ps1",
-   "sha256": "af32b10bf21203e69d8693a5e84159ceb087273b03b5edab116f97be49f6e9b7"
+   "sha256": "d29c62c439555ed1db4447011cfd8625f37ef20c3bad2a99789c0d7902623247"
   }
  ]
 }

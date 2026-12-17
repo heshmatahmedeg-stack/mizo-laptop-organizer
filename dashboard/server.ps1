@@ -1,5 +1,5 @@
 ﻿<#
-  HESHmat AI Dashboard v0.1.3 - local dashboard server
+  HESHmat AI Dashboard v0.1.4 - local dashboard server
 
   What this script does, in plain terms:
   - Starts a small web server bound ONLY to 127.0.0.1 (this computer)
@@ -31,7 +31,7 @@
 
 $ErrorActionPreference = 'Stop'
 $dashboardFolder = Split-Path -Parent $MyInvocation.MyCommand.Path
-$dashboardVersion = '0.1.3'
+$dashboardVersion = '0.1.4'
 $logFile = Join-Path $dashboardFolder 'dashboard.log'
 function Write-DashboardLog {
     param([string]$Message)
