@@ -1,6 +1,7 @@
-# جاهز للرفع بجلسة متصفح إلى .github/workflows/msix-build.yml
-# (موصّل GitHub لا يعدّل workflows). يحتاج مجلد native/msix-store/Assets
-# مرفوعاً في المستودع أولاً (ملفات PNG ثنائية لا يدفعها الموصّل).
+# انسخ الملف ده بجلسة متصفح إلى .github/workflows/msix-build.yml
+# (موصّل GitHub لا يعدّل workflows). الأصول PNG موجودة في المستودع
+# كنص base64 في native/msix-store/assets-base64.txt وتتفك هنا،
+# فلا حاجة لرفع ملفات ثنائية.
 name: msix-build
 on:
   workflow_dispatch:
@@ -12,13 +13,31 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-      - name: Build MSIX with MakeAppx (Store identity)
+      - name: Restore Assets from base64
         shell: pwsh
         run: |
+          $b64 = (Get-Content native/msix-store/assets-base64.txt -Raw) -replace '\s',''
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\assets.zip", [Convert]::FromBase64String($b64))
+          Expand-Archive "$env:RUNNER_TEMP\assets.zip" -DestinationPath native/msix-store -Force
           if (-not (Test-Path native/msix-store/Assets/Square310x310Logo.png)) {
-            throw "Assets missing: upload native/msix-store/Assets first"
+            throw "Assets restore failed"
           }
-          ./native/msix-store/build-msix.ps1
+          (Get-ChildItem native/msix-store/Assets/*.png).Count
+      - name: Build MSIX with MakeAppx (Store identity)
+        shell: pwsh
+        run: ./native/msix-store/build-msix.ps1
+      - name: Verify package with MakeAppx unpack
+        shell: pwsh
+        run: |
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" |
+                      Sort-Object FullName -Descending | Select-Object -First 1
+          $msix = "native/msix-store/out/HESHmatAI_1.0.1.0_x64.msix"
+          & $makeappx.FullName unpack /p $msix /d "$env:RUNNER_TEMP\verify" /o
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx unpack verification failed" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\verify\HESHmatAI.exe")) { throw "exe missing in package" }
+          if (-not (Test-Path "$env:RUNNER_TEMP\verify\AppxBlockMap.xml")) { throw "blockmap missing" }
+          Get-FileHash $msix -Algorithm SHA256
+          (Get-Item $msix).Length
       - uses: actions/upload-artifact@v4
         with:
           name: heshmatai-msix
