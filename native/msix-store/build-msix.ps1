@@ -54,7 +54,8 @@ $manifest = $manifest.Replace("__IDENTITY_NAME__", $IdentityName).Replace("HESHm
 $manifest = $manifest.Replace("__PUBLISHER__", $Publisher).Replace("CN=6CB3B7EC-7EC2-4EE5-9F14-A1D8FE86E2C3", $Publisher)
 $manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", $PublisherDisplayName).Replace("<PublisherDisplayName>HESHmatAI</PublisherDisplayName>", "<PublisherDisplayName>$PublisherDisplayName</PublisherDisplayName>")
 $manifest = $manifest.Replace("__VERSION__", $Version)
-$manifest = [regex]::Replace($manifest, 'Version="\d+\.\d+\.\d+\.0"', "Version=`"$Version`"")
+$manifest = [regex]::Replace($manifest, '\bVersion="\d+\.\d+\.\d+\.0"', "Version=`"$Version`"")
+if ($manifest -notmatch 'MinVersion="10\.0\.17763\.0"') { throw "MinVersion اتغير بالغلط في المانيفست" }
 if ($manifest -match '__[A-Z_]+__') { throw "لسه في قيمة مش متبدلة في المانيفست: $($Matches[0])" }
 Set-Content (Join-Path $staging "AppxManifest.xml") $manifest -Encoding UTF8
 
