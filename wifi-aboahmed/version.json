@@ -1,10 +1,10 @@
 {
-  "versionCode": 11,
-  "versionName": "1.1",
+  "versionCode": 12,
+  "versionName": "1.2",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "8b3692fd427c7523afc44a6154710ec5547182de1f1bbe8c73f8246b1b13c054",
+  "apkSha256": "181db9de639cc55f0249f8a2f1a7d6ea6248253ec96b28ea87cf99148aca5e74",
   "apkSize": 61941,
-  "notes": "الاتصال الأساسي HTTP المحلي داخل البيت لراوتر DN8245V وHTTPS احتياطي بس"
+  "notes": "رمز دخول HTTP بسوكيت نظيف، والأجهزة مباشرة بعد كوكي الجلسة من غير طلب وسيط"
 }
