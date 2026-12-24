@@ -1,10 +1,10 @@
 {
-  "versionCode": 5,
-  "versionName": "0.5",
+  "versionCode": 6,
+  "versionName": "0.6",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "652a9062c675eac6b51273a19332bb4754bb0c7faa7a0492513ac7eeffd006dd",
+  "apkSha256": "ee5b11fa650294bb2a64054d8689f5e7c1373d2c53b21f1f89d26d5bf4f95777",
   "apkSize": 49653,
-  "notes": "فحص التحديث بيكسر الكاش، ونجاح الدخول بيتأكد بقراءة الأجهزة على نفس الاتصال"
+  "notes": "إصلاح جلسة DN8245V: طلب وسيط وإعادة فتح الاتصال بعد EOF مع حفظ الكوكيز"
 }
