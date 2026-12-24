@@ -1,10 +1,10 @@
 {
-  "versionCode": 12,
-  "versionName": "1.2",
+  "versionCode": 13,
+  "versionName": "1.3",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "181db9de639cc55f0249f8a2f1a7d6ea6248253ec96b28ea87cf99148aca5e74",
+  "apkSha256": "f0e06421b979f0a2aad125fe825846a06ef681aa6063825d21836675608d2920",
   "apkSize": 61941,
-  "notes": "رمز دخول HTTP بسوكيت نظيف، والأجهزة مباشرة بعد كوكي الجلسة من غير طلب وسيط"
+  "notes": "حل نهائي: HTTPS بس، محاولة دخول واحدة، تهدئة قبل الرمز، لا دخول تلقائي"
 }
