@@ -1,10 +1,10 @@
 {
-  "versionCode": 26,
-  "versionName": "2.6",
+  "versionCode": 27,
+  "versionName": "2.7",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "178b77a6b576ac18024f4715397e5e9231036e3b3a678caf8bbaaa4ed1dce577",
+  "apkSha256": "1acf68a22fb30d0790528611d518134921bc2ac41d5995ffa55eabde0e084a7c",
   "apkSize": 90613,
-  "notes": "مراجعة شاملة: حقول الحظر بالضبط من سكريبت الراوتر من غير زيادات، ورمز صفحة الحظر نفسه"
+  "notes": "إصلاح فصل الأجهزة من صفحة wlanmacfilter الصحيحة في DN8245V، وإخفاء نص التشخيص الطويل وزر نسخ بس"
 }
