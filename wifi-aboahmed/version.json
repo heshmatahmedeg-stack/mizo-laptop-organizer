@@ -1,10 +1,10 @@
 {
-  "versionCode": 8,
-  "versionName": "0.8",
+  "versionCode": 9,
+  "versionName": "0.9",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "13337bfa8e6212a550563f170f2eb3373535902ed5c001c199570cffdaa77ec7",
+  "apkSha256": "5911730a4817c90117f2026ae14b17d784c43f3ef47fd3b1557cb3e74307c9f6",
   "apkSize": 57845,
-  "notes": "إصلاح فتح الكيبورد في صفحة دخول الراوتر"
+  "notes": "واجهة تطبيق حقيقية جميلة بتنقل سفلي وإصلاح جلب الأجهزة"
 }
