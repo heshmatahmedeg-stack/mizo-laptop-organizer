@@ -1,10 +1,10 @@
 {
-  "versionCode": 24,
-  "versionName": "2.4",
+  "versionCode": 25,
+  "versionName": "2.5",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "2a8bf3419dc89e48738464dc076fefa879636233985d74910c2ef2d72eabde78",
+  "apkSha256": "ed3ba75c28238d518daedc72d838bcb0741d9b6bdb44efbf3828a4b7babd7aff",
   "apkSize": 90613,
-  "notes": "مراجعة الفريق: حقول add.cgi من سكريبت macfilter، بحث في الأجهزة، نقطة حالة، تسمية مستعارة محلية، منع الإرسال الناقص"
+  "notes": "حقول add.cgi الكاملة من سكريبت macfilter: ماك وSSID ووضع وتفعيل ورمز، وأولوية سكريبت الصفحة"
 }
