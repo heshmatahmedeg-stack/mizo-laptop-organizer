@@ -1,10 +1,10 @@
 {
-  "versionCode": 9,
-  "versionName": "0.9",
+  "versionCode": 10,
+  "versionName": "1.0",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "5911730a4817c90117f2026ae14b17d784c43f3ef47fd3b1557cb3e74307c9f6",
-  "apkSize": 57845,
-  "notes": "واجهة تطبيق حقيقية جميلة بتنقل سفلي وإصلاح جلب الأجهزة"
+  "apkSha256": "b871fc454c4212ea591c1650b73f4b04227f8fb95e26f7820bf981557eba2b98",
+  "apkSize": 61941,
+  "notes": "مصادر أجهزة بديلة وجلسة ثابتة وتنقل سفلي واضح"
 }
