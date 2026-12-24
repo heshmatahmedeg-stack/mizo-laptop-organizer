@@ -1,10 +1,10 @@
 {
-  "versionCode": 22,
-  "versionName": "2.2",
+  "versionCode": 23,
+  "versionName": "2.3",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "06c0e005d7b979cbc18f306201ee1d1edc30bb5d59d76b3f36011f7b246bdb91",
+  "apkSha256": "01386c67e8425ab2af4eabff77e176eb70a1a0c5bed2c949c85453dff5b70432",
   "apkSize": 86517,
-  "notes": "إصلاح فصل الأجهزة: نموذج macfilter الحقيقي من صفحة الراوتر وسكريبتاتها، الأكشن والحقول بالضبط، منع الإرسال الأعمى، مهلة 30 ثانية وتحقق وإعادة تحقق من غير إعادة إرسال"
+  "notes": "إصلاح فصل الأجهزة: حقول add.cgi من سكريبت macfilter بـ addParameter مع RequestFile ورمز العملية ومرجع الصفحة، ومنع الإرسال لو الحقول مش معروفة"
 }
