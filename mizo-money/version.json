@@ -1,17 +1,17 @@
 {
- "versionCode": 56,
- "versionName": "1.8.2",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk",
- "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk",
+ "versionCode": 57,
+ "versionName": "1.8.3",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk",
+ "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.2.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.3.apk.part006.b64"
  ],
- "apkSha256": "04282135c5d43963e2a17199eb397f305bb6093cb2fa6502ea6e69f24ba70017",
- "apkSize": 6850183,
- "notesAr": "جديد في 1.8.2: قراءة رسائل وإشعارات CBK المختصرة بالإشارة (+ دخل و- مصروف) زي +80 دينار حساب النجمة، من غير تكرار الحركة لو وصلت رسالة وإشعار، وقراءة خصم البطاقة بالدولار. ومعاها من 1.8.1: تنظيف الستارة من التكرار وفيديو شرح أول استخدام."
+ "apkSha256": "e1b7c60a08d8ced3b536320a5c8be8cf487cbbe3d8e5b65c7eaf81660091df45",
+ "apkSize": 6854279,
+ "notesAr": "جديد في 1.8.3: ربط حسابك ومزامنة مشفرة لبياناتك، والدخول بالإيميل فقط. بياناتك بتتزامن مشفرة ومحدش يقدر يقراها غيرك."
 }
