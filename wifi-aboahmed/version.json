@@ -1,10 +1,10 @@
 {
-  "versionCode": 15,
-  "versionName": "1.5",
+  "versionCode": 16,
+  "versionName": "1.6",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "0c2b05a9a7e286a96eb7351f0a324824d2cbdb0cd8ab0f70a647162add8f7ea0",
+  "apkSha256": "bcaeddda27c3c7d7bd9fb4c3761f2180084c25351d0773831c5d5389d851cb1f",
   "apkSize": 66037,
-  "notes": "قراءة أي صيغة USERDevice وعرض الجهاز حتى لو الماك مش ظاهر"
+  "notes": "فك ترميز الأجهزة وعرض كل الإنشاءات واستمرار الجلسة وفصل/تشغيل ومؤقت لكل جهاز"
 }
