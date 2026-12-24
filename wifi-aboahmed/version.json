@@ -1,10 +1,10 @@
 {
-  "versionCode": 10,
-  "versionName": "1.0",
+  "versionCode": 11,
+  "versionName": "1.1",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "b871fc454c4212ea591c1650b73f4b04227f8fb95e26f7820bf981557eba2b98",
+  "apkSha256": "8b3692fd427c7523afc44a6154710ec5547182de1f1bbe8c73f8246b1b13c054",
   "apkSize": 61941,
-  "notes": "مصادر أجهزة بديلة وجلسة ثابتة وتنقل سفلي واضح"
+  "notes": "الاتصال الأساسي HTTP المحلي داخل البيت لراوتر DN8245V وHTTPS احتياطي بس"
 }
