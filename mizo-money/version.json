@@ -1,17 +1,17 @@
 {
- "versionCode": 58,
- "versionName": "1.8.4",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk",
- "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk",
+ "versionCode": 59,
+ "versionName": "1.8.5",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk",
+ "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.4.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.8.5.apk.part006.b64"
  ],
- "apkSha256": "b7111428eb21812366b28bf6d9701367e5bb1b625dff93f84cf9531041a21f1a",
- "apkSize": 6858375,
- "notesAr": "جديد في 1.8.4: مزامنة تلقائية بعد أي تعديل مع زرار إيقاف، علامة حالة مزامنة في الرئيسية، حفظ مفتاح الاستعادة صورة أو ملف مشفر، تذكير شهري بنسخة احتياطية مشفرة، وحذف الحساب والبيانات من جوه البرنامج."
+ "apkSha256": "e863376eac4e41a8053a75b0e2f7659ed3eab1ff74df97bda48a8cd1ed154b33",
+ "apkSize": 6874759,
+ "notesAr": "جديد في 1.8.5: رسائل الحوالة من غير مبلغ تتقرأ وتسألك تكتب المبلغ، حماية التحويل بين الحسابات بمبلغ وصول وخصم منفصلين، وقائمتا من/إلى ببحث وكتالوج بنوك مصرية وخليجية وعالمية."
 }
