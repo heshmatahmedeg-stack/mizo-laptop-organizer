@@ -1,10 +1,10 @@
 {
-  "versionCode": 4,
-  "versionName": "0.4",
+  "versionCode": 5,
+  "versionName": "0.5",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "cf25897ce2afe2f12e8c92caa18ca513a970886f33474a4bdc02061d22b7c555",
+  "apkSha256": "652a9062c675eac6b51273a19332bb4754bb0c7faa7a0492513ac7eeffd006dd",
   "apkSize": 49653,
-  "notes": "نجاح الدخول بيتأكد بقراءة الأجهزة على نفس الاتصال، مش بنص رد الراوتر"
+  "notes": "فحص التحديث بيكسر الكاش، ونجاح الدخول بيتأكد بقراءة الأجهزة على نفس الاتصال"
 }
