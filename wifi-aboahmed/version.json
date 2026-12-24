@@ -1,10 +1,10 @@
 {
-  "versionCode": 14,
-  "versionName": "1.4",
+  "versionCode": 15,
+  "versionName": "1.5",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "0479dd836b443136636f8f44a1f037d9812ce4a8d93ad3ed7ae7e7e100c2d89a",
-  "apkSize": 61941,
-  "notes": "قراءة إنشاءات USERDevice الفعلية بعد تعريف الدالة، والمصدر الأساسي حاسم"
+  "apkSha256": "0c2b05a9a7e286a96eb7351f0a324824d2cbdb0cd8ab0f70a647162add8f7ea0",
+  "apkSize": 66037,
+  "notes": "قراءة أي صيغة USERDevice وعرض الجهاز حتى لو الماك مش ظاهر"
 }
