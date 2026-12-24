@@ -1,0 +1,10 @@
+{
+  "versionCode": 3,
+  "versionName": "0.3",
+  "apkParts": [
+    "app.apk.b64"
+  ],
+  "apkSha256": "9bd410d84a6bb466eabd263f7847a3fb6a90dbb97ab4b05b57481737b1c5deae",
+  "apkSize": 49653,
+  "notes": "إصلاح دخول DN8245V على نفس الاتصال، تقرير تشخيص منقح، تحديث من جوه التطبيق"
+}
