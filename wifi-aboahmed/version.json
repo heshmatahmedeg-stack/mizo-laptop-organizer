@@ -1,10 +1,10 @@
 {
-  "versionCode": 31,
-  "versionName": "3.1",
+  "versionCode": 32,
+  "versionName": "3.2",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "237dfdb3904093eb00eb1ac3972d7a3e0941f71006eea0115ad7c3d9331c40c8",
+  "apkSha256": "d94b0d8703b4c4c4f5c55862c50b92d74500029fddc6ec8e7961e24e59efe5c2",
   "apkSize": 94709,
-  "notes": "تصليح تفعيل فلتر الواي فاي: ملء مسار الأمان لو أكشن السكريبت ساب x فاضية"
+  "notes": "تصليح تفعيل فلتر الواي فاي: كائن WLANMacFilter نفسه وحل متغير x من سكريبت الصفحة"
 }
