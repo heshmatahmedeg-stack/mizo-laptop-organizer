@@ -1,10 +1,10 @@
 {
-  "versionCode": 32,
-  "versionName": "3.2",
+  "versionCode": 33,
+  "versionName": "3.3",
   "apkParts": [
     "app.apk.b64"
   ],
-  "apkSha256": "d94b0d8703b4c4c4f5c55862c50b92d74500029fddc6ec8e7961e24e59efe5c2",
-  "apkSize": 94709,
-  "notes": "تصليح تفعيل فلتر الواي فاي: كائن WLANMacFilter نفسه وحل متغير x من سكريبت الصفحة"
+  "apkSha256": "95597f027181744c1f0819b694aa3b965af9e8c02ade1bad3e14e5f1f77d7b53",
+  "apkSize": 98805,
+  "notes": "تفعيل فلتر الواي فاي على دومين قاعدة MacFilter الفعلية من صفحة الراوتر، ورفض أي أكشن مشوه، وعنوان تشخيص بالنسخة والوقت من غير تكرار"
 }
