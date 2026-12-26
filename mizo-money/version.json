@@ -1,17 +1,17 @@
 {
- "versionCode": 69,
- "versionName": "1.9.5",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk",
- "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk",
+ "versionCode": 70,
+ "versionName": "1.9.6",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk",
+ "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.5.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.6.apk.part006.b64"
  ],
- "apkSha256": "2331ef4893ac6188ab53b64c4b05d829b499c19142ecea5f83b475a3938a2906",
- "apkSize": 6932103,
- "notesAr": "البرنامج أخف وأسرع: الجرد بقى يشتغل في الخلفية بعد ما الشاشة تظهر بدل ما يجمّد كل دوسة، وحساب الأرصدة بقى مرورًا واحدًا، والرسائل التسويقية المشروطة زي كاش باك لحد 100 جنيه لما تشحن بقت تتجاهل وما تتسجلش حركة. كل حساباتك وحركاتك محفوظة زي ما هي."
+ "apkSha256": "7fd67e6788d9d9705c6a5d890e500fd5646e151e14512366e762908245ff83c0",
+ "apkSize": 6940295,
+ "notesAr": "ثيم 3D خفيف: بطاقات بارزة بظل وتدرج وأيقونات ذهبية مجسمة بلا أنيميشن ثقيل. وصفحة «الجرد» الجديدة بدل التقارير: كل الدخل وكل اللي اتصرف يومي وأسبوعي وشهري وسنة، الجنيه والدينار منفصلين، كل حساب لوحده، رسم آخر ست شهور، أكبر دخل ومصروف، وتصدير ومشاركة بمعاينة الأول. المعلقة مش داخلة الجرد إلا بعد تأكيدها. كل حساباتك وحركاتك محفوظة زي ما هي."
 }
