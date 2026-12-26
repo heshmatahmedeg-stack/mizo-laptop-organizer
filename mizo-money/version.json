@@ -1,16 +1,16 @@
 {
- "versionCode": 72,
- "versionName": "1.9.8",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk",
+ "versionCode": 73,
+ "versionName": "1.9.9",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.8.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part006.b64"
  ],
- "apkSha256": "599fc288e87127abcf97b29a5821a40166e15edc737ac477874a3b0adaf17185",
+ "apkSha256": "b2460ad629f137298ba1493afeb8bca6cd0c0a85706e1ca03da443c16a7f8aa2",
  "apkSize": 6944391,
- "notesAr": "الرئيسية بقت نفس الصورة المعتمدة: ترويسة فلوسي وشعار ف، بطاقة أرصدة خضراء بعملات ذهبية وحبتي دخل ومصروف الشهر، بطاقات الحسابات والديون والجرد والذهب والأسعار، وآخر الحركات."
+ "notesAr": "الأرقام بقت كاملة من غير قص: الرقم الكبير ما عادتش العملات تغطيه، وحبتا دخل ومصروف الشهر وأسماء حسابات الجرد بتظهر كاملة."
 }
