@@ -1,17 +1,17 @@
 {
- "versionCode": 67,
- "versionName": "1.9.3",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk",
- "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk",
+ "versionCode": 68,
+ "versionName": "1.9.4",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk",
+ "apkFallbackUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.3.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.4.apk.part006.b64"
  ],
- "apkSha256": "fb741814a1cd1c901507bae8fd7ba76417b92163c666f37e691138d309894491",
+ "apkSha256": "a6d8baee7d7bf75ff92ada41394c811bead21c1cf5bb3c711ffb3d01e0e60b49",
  "apkSize": 6928007,
- "notesAr": "شارة حمراء بعدّاد المعلقة على أيقونة «الحركات» في الشريط السفلي: تشوف عدد البنود مستنية مراجعتك من أي شاشة، وتختفي لما تخلصها. كل حساباتك وحركاتك محفوظة زي ما هي."
+ "notesAr": "إصلاح سجل الثبات: الجرد بقى يقارن بالمتوفر المتوقع بعد الحركات اللي حصلت بعد رسالة البنك، فما عادش يكرر نفس سطر التثبيت كل مرة، والسطور المكررة القديمة اتدمجت. كل حساباتك وحركاتك محفوظة زي ما هي."
 }
