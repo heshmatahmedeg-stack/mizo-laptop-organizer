@@ -1,16 +1,16 @@
 {
- "versionCode": 73,
- "versionName": "1.9.9",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk",
+ "versionCode": 74,
+ "versionName": "2.0.0",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v1.9.9.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.0.apk.part006.b64"
  ],
- "apkSha256": "b2460ad629f137298ba1493afeb8bca6cd0c0a85706e1ca03da443c16a7f8aa2",
- "apkSize": 6944391,
- "notesAr": "الأرقام بقت كاملة من غير قص: الرقم الكبير ما عادتش العملات تغطيه، وحبتا دخل ومصروف الشهر وأسماء حسابات الجرد بتظهر كاملة."
+ "apkSha256": "b7872f85573dd112f3cd77611d7d1d65c734a743f3232da77d7e6cead098b162",
+ "apkSize": 6968967,
+ "notesAr": "الدخول أولًا وكشف حساب تفصيلي: أول صفحة شاشة دخول بصمة/كلمة مرور، لا رصيد قبل الدخول، قفل تلقائي بعد ٥ دقائق، إشعارات بلا أرقام، والمزامنة تشتغل لوحدها فور دخولك بحالة واضحة. كشف حساب بفلاتر وبحث بالاسم وعمود من/إلى ونسخة إيميل ملف مشفر تبعته بنفسك. وكل رسالة بنك يتسجل قصاد حركتها اسم المرسل أو المستفيد ونص الرسالة وبطاقة صورة منها موسومة إنها نسخة من النص مش لقطة شاشة فعلية."
 }
