@@ -1,16 +1,16 @@
 {
- "versionCode": 75,
+ "versionCode": 79,
  "versionName": "2.0.1",
- "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk",
+ "apkUrl": "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk",
  "apkParts": [
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part001.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part002.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part003.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part004.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part005.b64",
-  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1.apk.part006.b64"
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part001.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part002.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part003.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part004.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part005.b64",
+  "https://raw.githubusercontent.com/heshmatahmedeg-stack/mizo-laptop-organizer/main/mizo-money/mizo-money-v2.0.1-79.apk.part006.b64"
  ],
- "apkSha256": "66ac8f826ad87cf83842e543303c6c9203ea08e4f79fb826ad7ebc4e8ee66c39",
- "apkSize": 6968967,
- "notesAr": "بوابة الدخول بقت إلزامية فعلًا: الخروج من البرنامج يقفله فورًا والرجوع يلاقي شاشة الدخول أولًا، ومفيش رئيسية ولا حركات ولا أي قسم قبل الدخول، وزر خروج ظاهر في الرئيسية وأول المزيد، وكلمة المرور لازم تتضبط حتى لو البصمة مفعّلة."
+ "apkSha256": "cdd42d343f2a4384d8d586b2b54179963baf4e9c8e42a768bf1b55154ad726d4",
+ "apkSize": 7026311,
+ "notesAr": "جديد: شاشة «بدء سنة جديدة 2027» لأرشفة حركات ومعلقات 2026 والبدء بأرصدة حقيقية، مع نسخة احتياطية مشفرة الأول والحسابات تفضل زي ما هي."
 }
